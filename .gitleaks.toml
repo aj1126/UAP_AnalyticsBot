@@ -1,3 +1,6 @@
+[extend]
+useDefault = true
+
 [allowlist]
 description = "Ignore vendor, virtual environment, and package directories"
 paths = [
