@@ -449,6 +449,24 @@ If you encounter issues launching the Web GUI, installing packages, or running a
 2. This runs comprehensive environment checks, package validation, database integrity checks, and network port analysis.
 3. Review the terminal output or the generated **`diagnostics_report.txt`** file in the root folder for troubleshooting details.
 
+### OCR language data (offline use)
+
+Image OCR and the scanned-PDF fallback use Tesseract's `eng.traineddata`. It is not committed (`*.traineddata` is gitignored); tesseract.js downloads it from the jsDelivr CDN on the first OCR job and caches it.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `UAP_TESSDATA_DIR` | repository root | Folder that holds and caches `eng.traineddata`, whatever folder you run from |
+| `UAP_OCR_OFFLINE` | off | `1`: never download; a missing `eng.traineddata` fails that file's OCR immediately with the folder named |
+
+Run fully offline from PowerShell once the file is cached:
+
+```powershell
+$env:UAP_OCR_OFFLINE = '1'
+npm start -- "D:\path\to\UAP File Dumps" --format=md
+```
+
+`diagnose.bat` reports where the file is expected and whether it is present.
+
 <br>
 <br>
 

@@ -63,6 +63,19 @@ async function runDiagnostics() {
     log(`Overall Dependency Status: ${allDepsPass ? '✅ Healthy' : '❌ Issues Found (Please run install.bat/npm install)'}`);
     log(``);
 
+    // 2b. OCR language data (offline readiness)
+    try {
+        const ocr = require('../src/ingestion/ocr-config');
+        const dataPath = ocr.getTraineddataPath();
+        const present = ocr.hasLocalTraineddata();
+        log(`OCR language data:      ${dataPath}`);
+        log(`OCR data present:       ${present ? 'Yes (OCR runs offline)' : 'No (first OCR job downloads it from the jsDelivr CDN)'}`);
+        log(`OCR offline mode:       ${ocr.isOfflineMode() ? 'On (UAP_OCR_OFFLINE)' : 'Off'}`);
+    } catch (err) {
+        log(`  [FAIL] OCR config check: ${err.message}`);
+    }
+    log(``);
+
     // 3. Database Integrity & Storage
     log(`[3] TELEMETRY DATABASE STATUS`);
     log(`-----------------------------------`);
