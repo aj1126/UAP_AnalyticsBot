@@ -12,7 +12,7 @@
 
 Please do not report security vulnerabilities through public GitHub issues. If you discover a potential security flaw in this repository:
 
-1. Email the maintainer directly at `AJJUKES1126@gmail.com`.
+1. Report it privately through this repository's **Security** tab: choose **Report a vulnerability** (GitHub private vulnerability reporting).
 2. Include a detailed description of the vulnerability, steps to reproduce, and potential impact.
 3. Allow up to 48 hours for an initial response before taking further action.
 
