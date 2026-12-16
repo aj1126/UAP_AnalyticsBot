@@ -4,6 +4,7 @@ const fsp = require("node:fs/promises");
 const { countUnicodeVowels } = require("../analytics/multilingual-dictionary");
 const { detectLanguage } = require("./language-detector");
 const { generateEnglishCopy } = require("./translator");
+const { DEFAULT_LANG, getOcrOptions } = require("./ocr-config");
 
 process.on('unhandledRejection', (reason, promise) => {
     console.error('Worker Unhandled Rejection:', reason);
@@ -111,7 +112,7 @@ parentPort.on("message", async (task) => {
                         page.destroy();
                         doc.destroy();
                         
-                        const ocrResult = await tesseract.recognize(imageBuffer, 'eng', { logger: () => {} });
+                        const ocrResult = await tesseract.recognize(imageBuffer, DEFAULT_LANG, getOcrOptions());
                         processTextChunk(ocrResult?.data?.text || '');
                     } else {
                         processTextChunk(textResult);
@@ -127,9 +128,7 @@ parentPort.on("message", async (task) => {
         const processImageFile = async () => {
             try {
                 const tesseract = require("tesseract.js");
-                const result = await tesseract.recognize(task.filePath, "eng", {
-                    logger: () => {},
-                });
+                const result = await tesseract.recognize(task.filePath, DEFAULT_LANG, getOcrOptions());
                 processTextChunk(result?.data?.text || "");
             } catch (error) {
                 process.stderr.write(
