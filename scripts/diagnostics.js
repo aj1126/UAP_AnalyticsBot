@@ -69,7 +69,7 @@ async function runDiagnostics() {
         const dataPath = ocr.getTraineddataPath();
         const present = ocr.hasLocalTraineddata();
         log(`OCR language data:      ${dataPath}`);
-        log(`OCR data present:       ${present ? 'Yes (OCR runs offline)' : 'No (first OCR job downloads it from the jsDelivr CDN)'}`);
+        log(`OCR data present:       ${present ? 'Yes (OCR runs offline)' : ocr.isOfflineMode() ? 'No (OCR is skipped: offline mode is on)' : 'No (first OCR job downloads it from the jsDelivr CDN)'}`);
         log(`OCR offline mode:       ${ocr.isOfflineMode() ? 'On (UAP_OCR_OFFLINE)' : 'Off'}`);
     } catch (err) {
         log(`  [FAIL] OCR config check: ${err.message}`);

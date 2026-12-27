@@ -55,7 +55,7 @@ function hasLocalTraineddata(lang = DEFAULT_LANG, env = process.env) {
 }
 
 /**
- * Options for tesseract.recognize() / createWorker().
+ * Options for tesseract.recognize() / createWorker(). Online it creates the folder.
  * Throws in offline mode when the language data is missing, so callers fail
  * fast with a readable message instead of waiting on a network timeout.
  */
@@ -80,6 +80,14 @@ function getOcrOptions(lang = DEFAULT_LANG, env = process.env) {
         // By default tesseract.js deletes a cached file it cannot initialize from, to
         // download it again. Offline that would only lose the user's copy.
         options.cacheMethod = 'readOnly';
+    } else {
+        // tesseract.js does not create the folder: without it every OCR job would
+        // download the data again, without a message.
+        try {
+            fs.mkdirSync(dir, { recursive: true });
+        } catch (error) {
+            throw dataUnavailable(`OCR data folder ${dir} cannot be created: ${error.message}`);
+        }
     }
 
     return options;

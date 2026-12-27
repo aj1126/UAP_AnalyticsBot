@@ -43,6 +43,22 @@ test('OCR config: language data location and offline mode', async (t) => {
         }
     });
 
+    await t.test('online mode creates a missing data folder, or names it when it cannot', () => {
+        const tmp = makeTempDir();
+        try {
+            const dir = path.join(tmp, 'not', 'there yet');
+            ocr.getOcrOptions('eng', { UAP_TESSDATA_DIR: dir });
+            assert.equal(fs.statSync(dir).isDirectory(), true);
+
+            const file = path.join(tmp, 'a-file');
+            fs.writeFileSync(file, 'x');
+            assert.throws(() => ocr.getOcrOptions('eng', { UAP_TESSDATA_DIR: file }),
+                (err) => err.code === ocr.OCR_DATA_UNAVAILABLE && err.message.includes(file));
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
     await t.test('offline mode with no language data fails fast with the folder named', () => {
         const tmp = makeTempDir();
         try {

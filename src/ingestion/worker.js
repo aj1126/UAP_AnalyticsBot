@@ -15,7 +15,7 @@ async function readImageText(image) {
     try {
         return await recognizeText(image);
     } catch (error) {
-        if (error.code === OCR_DATA_UNAVAILABLE) ocrUnavailable = error;
+        if (error?.code === OCR_DATA_UNAVAILABLE) ocrUnavailable = error;
         throw error;
     }
 }
@@ -136,8 +136,8 @@ parentPort.on("message", async (task) => {
                     await parserInstance.destroy();
                 }
             } catch (error) {
-                ocrSkipped = error.code === OCR_DATA_UNAVAILABLE;
-                process.stderr.write(`\n⚠️ PDF extraction skipped (${task.filePath}): ${error.message}\n`);
+                ocrSkipped = error?.code === OCR_DATA_UNAVAILABLE;
+                process.stderr.write(`\n⚠️ PDF extraction skipped (${task.filePath}): ${error?.message || error}\n`);
             }
         };
 
@@ -145,9 +145,9 @@ parentPort.on("message", async (task) => {
             try {
                 processTextChunk(await readImageText(task.filePath));
             } catch (error) {
-                ocrSkipped = error.code === OCR_DATA_UNAVAILABLE;
+                ocrSkipped = error?.code === OCR_DATA_UNAVAILABLE;
                 process.stderr.write(
-                    `\n⚠️ Image OCR skipped (${task.filePath}): ${error.message}\n`,
+                    `\n⚠️ Image OCR skipped (${task.filePath}): ${error?.message || error}\n`,
                 );
             }
         };
