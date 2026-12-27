@@ -50,4 +50,15 @@ copilot-chat-history.json
 *.mp4
 *.pdf
 diagnostics_report.txt
-.venv/
+
+# =========================
+# Local Runtime Databases
+# =========================
+# Created on first run by src/telemetry/db.js and src/datapools/datapool-db.js
+uap_telemetry.db
+uap_telemetry.db-journal
+uap_telemetry_mock.json
+uap_datapools.json
+uap_datapools_test.json
+# Atomic-write leftovers of the JSON stores
+*.tmp
