@@ -107,6 +107,16 @@ async function ingestDirectory(sourceDirectory, options = {}) {
         return { sourceDirectory, files: finalFiles };
     }
 
+    if (pathsToProcess.some(({ filePath }) => path.extname(filePath).toLowerCase() === '.pdf')) {
+        // pdf-parse loads a native canvas addon. On Windows the process crashes when the
+        // last thread using it exits, so the main thread keeps it loaded.
+        try {
+            require('pdf-parse');
+        } catch {
+            // The worker reports the load error for each PDF
+        }
+    }
+
     const actualWorkers = Math.min(numWorkers, pathsToProcess.length);
     let currentIndex = 0;
 

@@ -80,7 +80,8 @@ parentPort.on("message", async (task) => {
                 }
 
                 const dataBuffer = await fsp.readFile(task.filePath);
-                const wasmData = new Uint8Array(dataBuffer.buffer, dataBuffer.byteOffset, dataBuffer.byteLength);
+                // A copy: pdf-parse detaches the buffer it is given, and the OCR fallback needs it again
+                const wasmData = new Uint8Array(dataBuffer);
                 
                 const options = { 
                     data: wasmData,
@@ -100,7 +101,8 @@ parentPort.on("message", async (task) => {
                     if (validText.length < 20 || vowelDensity < 0.15 || vowelDensity > 0.5) {
                         process.stdout.write(`\n🔍 Corrupted vector geometry detected in ${path.basename(task.filePath)}. Rasterizing via MuPDF & OCR...`);
                         
-                        const mupdf = require('mupdf');
+                        // ES module with top-level await: require() cannot load it
+                        const mupdf = await import('mupdf');
                         const tesseract = require('tesseract.js');
                         
                         const doc = mupdf.Document.openDocument(dataBuffer, "application/pdf");
