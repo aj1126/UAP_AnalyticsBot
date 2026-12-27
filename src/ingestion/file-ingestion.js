@@ -129,10 +129,13 @@ async function ingestDirectory(sourceDirectory, options = {}) {
             worker.on('message', (msg) => {
                 if (msg.success && msg.fileData) {
                     finalFiles.push(msg.fileData);
-                    cache[msg.filePath] = {
-                        fingerprint: msg.fingerprint,
-                        data: msg.fileData
-                    };
+                    // OCR skipped for missing language data: read the file again next time
+                    if (msg.cacheable !== false) {
+                        cache[msg.filePath] = {
+                            fingerprint: msg.fingerprint,
+                            data: msg.fileData
+                        };
+                    }
                 }
                 assignNextTask(worker);
             });

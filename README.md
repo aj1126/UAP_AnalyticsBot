@@ -458,6 +458,8 @@ Image OCR and the scanned-PDF fallback use Tesseract's `eng.traineddata`. It is 
 | `UAP_TESSDATA_DIR` | repository root | Folder that holds and caches `eng.traineddata`, whatever folder you run from |
 | `UAP_OCR_OFFLINE` | off | `1`: never download; a missing `eng.traineddata` fails that file's OCR immediately with the folder named |
 
+A file whose OCR was skipped this way is not stored in `.analytics_cache.json`, so the next run reads it again once the data is there.
+
 Run fully offline from PowerShell once the file is cached:
 
 ```powershell
