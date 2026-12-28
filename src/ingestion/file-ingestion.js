@@ -107,6 +107,16 @@ async function ingestDirectory(sourceDirectory, options = {}) {
         return { sourceDirectory, files: finalFiles };
     }
 
+    if (pathsToProcess.some(({ filePath }) => path.extname(filePath).toLowerCase() === '.pdf')) {
+        // pdf-parse loads a native canvas addon. On Windows the process crashes when the
+        // last thread using it exits, so the main thread keeps it loaded.
+        try {
+            require('pdf-parse');
+        } catch {
+            // The worker reports the load error for each PDF
+        }
+    }
+
     const actualWorkers = Math.min(numWorkers, pathsToProcess.length);
     let currentIndex = 0;
 
@@ -119,10 +129,13 @@ async function ingestDirectory(sourceDirectory, options = {}) {
             worker.on('message', (msg) => {
                 if (msg.success && msg.fileData) {
                     finalFiles.push(msg.fileData);
-                    cache[msg.filePath] = {
-                        fingerprint: msg.fingerprint,
-                        data: msg.fileData
-                    };
+                    // OCR skipped for missing language data: read the file again next time
+                    if (msg.cacheable !== false) {
+                        cache[msg.filePath] = {
+                            fingerprint: msg.fingerprint,
+                            data: msg.fileData
+                        };
+                    }
                 }
                 assignNextTask(worker);
             });

@@ -4,6 +4,21 @@ const fsp = require("node:fs/promises");
 const { countUnicodeVowels } = require("../analytics/multilingual-dictionary");
 const { detectLanguage } = require("./language-detector");
 const { generateEnglishCopy } = require("./translator");
+const { OCR_DATA_UNAVAILABLE, recognizeText } = require("./ocr-config");
+
+// Set once OCR cannot start. The rest of this run then skips OCR at once instead of
+// leaving one more stuck tesseract.js thread behind per file; the next run tries again.
+let ocrUnavailable = null;
+
+async function readImageText(image) {
+    if (ocrUnavailable) throw ocrUnavailable;
+    try {
+        return await recognizeText(image);
+    } catch (error) {
+        if (error?.code === OCR_DATA_UNAVAILABLE) ocrUnavailable = error;
+        throw error;
+    }
+}
 
 process.on('unhandledRejection', (reason, promise) => {
     console.error('Worker Unhandled Rejection:', reason);
@@ -44,6 +59,7 @@ parentPort.on("message", async (task) => {
         const stats = await fsp.stat(task.filePath);
         let textContent = "";
         let fileMetadata = {};
+        let ocrSkipped = false;
 
         const processTextChunk = (text) => {
             if (text) {
@@ -79,7 +95,8 @@ parentPort.on("message", async (task) => {
                 }
 
                 const dataBuffer = await fsp.readFile(task.filePath);
-                const wasmData = new Uint8Array(dataBuffer.buffer, dataBuffer.byteOffset, dataBuffer.byteLength);
+                // A copy: pdf-parse detaches the buffer it is given, and the OCR fallback needs it again
+                const wasmData = new Uint8Array(dataBuffer);
                 
                 const options = { 
                     data: wasmData,
@@ -99,8 +116,8 @@ parentPort.on("message", async (task) => {
                     if (validText.length < 20 || vowelDensity < 0.15 || vowelDensity > 0.5) {
                         process.stdout.write(`\n🔍 Corrupted vector geometry detected in ${path.basename(task.filePath)}. Rasterizing via MuPDF & OCR...`);
                         
-                        const mupdf = require('mupdf');
-                        const tesseract = require('tesseract.js');
+                        // ES module with top-level await: require() cannot load it
+                        const mupdf = await import('mupdf');
                         
                         const doc = mupdf.Document.openDocument(dataBuffer, "application/pdf");
                         const page = doc.loadPage(0);
@@ -111,8 +128,7 @@ parentPort.on("message", async (task) => {
                         page.destroy();
                         doc.destroy();
                         
-                        const ocrResult = await tesseract.recognize(imageBuffer, 'eng', { logger: () => {} });
-                        processTextChunk(ocrResult?.data?.text || '');
+                        processTextChunk(await readImageText(imageBuffer));
                     } else {
                         processTextChunk(textResult);
                     }
@@ -120,20 +136,18 @@ parentPort.on("message", async (task) => {
                     await parserInstance.destroy();
                 }
             } catch (error) {
-                process.stderr.write(`\n⚠️ PDF extraction skipped (${task.filePath}): ${error.message}\n`);
+                ocrSkipped = error?.code === OCR_DATA_UNAVAILABLE;
+                process.stderr.write(`\n⚠️ PDF extraction skipped (${task.filePath}): ${error?.message || error}\n`);
             }
         };
 
         const processImageFile = async () => {
             try {
-                const tesseract = require("tesseract.js");
-                const result = await tesseract.recognize(task.filePath, "eng", {
-                    logger: () => {},
-                });
-                processTextChunk(result?.data?.text || "");
+                processTextChunk(await readImageText(task.filePath));
             } catch (error) {
+                ocrSkipped = error?.code === OCR_DATA_UNAVAILABLE;
                 process.stderr.write(
-                    `\n⚠️ Image OCR skipped (${task.filePath}): ${error.message}\n`,
+                    `\n⚠️ Image OCR skipped (${task.filePath}): ${error?.message || error}\n`,
                 );
             }
         };
@@ -305,6 +319,7 @@ parentPort.on("message", async (task) => {
             success: true,
             filePath: task.filePath,
             fingerprint: task.fingerprint,
+            cacheable: !ocrSkipped,
             fileData: {
                 filePath: task.filePath,
                 fileName: task.filePath.split(/[/\\]/).pop(),
