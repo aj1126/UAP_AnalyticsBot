@@ -37,11 +37,11 @@ const password = crypto.randomBytes(18).toString('base64url');
 const servers = [];
 function start(dir, port, args, env) {
   const child = spawn('node', ['src/gui/server.js', ...args], { cwd: args.length ? dir : folder,
-    env: { ...process.env, NODE_ENV: 'test', PORT: String(port), ...env }, stdio: 'inherit' });
+    env: { ...process.env, NODE_ENV: 'test', PORT: String(port), ...env }, stdio: 'ignore' });
   servers.push(child);
 }
 start(process.cwd(), 4001, ['--phone'], { UAP_GUI_FOLDER: folder, UAP_GUI_PASSWORD: password });
-servers.push(spawn('node', [path.join(before, 'src/gui/server.js')], { cwd: folder, env: { ...process.env, NODE_ENV: 'test', PORT: '4002' }, stdio: 'inherit' }));
+servers.push(spawn('node', [path.join(before, 'src/gui/server.js')], { cwd: folder, env: { ...process.env, NODE_ENV: 'test', PORT: '4002' }, stdio: 'ignore' }));
 servers.push(spawn('google-chrome', ['--headless=new', '--no-sandbox', '--remote-debugging-port=9333', '--user-data-dir=/tmp/chrome-profile', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore' }));
 
 (async () => {
