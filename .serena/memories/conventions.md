@@ -1,8 +1,8 @@
 # Conventions & Architectural Invariants
 
-## Worker Thread Management
-- **Deferred Worker Termination**: When terminating a `worker_threads` Worker instance inside any of its own event callbacks (`message`, `error`, etc.), wrap `worker.terminate()` in `setImmediate()` or `setTimeout()` to allow the callback stack to unwind before destroying the V8 isolate. Prevents exit code `3221225477` / `0xC0000005`.
-- **Graceful Worker Teardown**: Inside worker scripts, call `parentPort.close()` inside `setImmediate()`. Never call `process.exit(0)` directly inside workers under test coverage.
+## Worker Process Management
+- **One process per worker**: `file-ingestion.js` starts `worker.js` with `child_process.fork`, not `worker_threads`. On Node 24 a thread's `resourceLimits` heap limit can be overrun or abort the whole app.
+- **Teardown**: the parent calls `worker.disconnect()` when no files are left; the worker exits on `disconnect`. A worker that stops in the middle of a file is replaced.
 
 ## Ingestion & PDF/OCR Invariants
 - **PDFParse Arguments**: Always instantiate `new PDFParse({ data: wasmData, disableFontFace: true, standardFontDataUrl, wasmUrl })` as a single consolidated options object.

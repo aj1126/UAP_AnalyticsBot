@@ -21,7 +21,7 @@ flowchart TD
     B["⚙️ NORMALIZATION & PIPELINE MANAGEMENT
 ──────────────────────────────────────────────────────────────────
 📂 Recursive walkFiles()  ::  Scans directory structures dynamically
-🧵 Worker Thread Pool     ::  Parallelizes CPU-intensive tasks natively
+🧵 Worker Process Pool    ::  Parallelizes CPU-intensive tasks natively
 💾 Fingerprint Caching    ::  Speeds up builds via .analytics_cache.json
 🔀 OCR Fallback Engine    ::  Draws scanned PDF pages as images, one page at a time
 🔤 Word Condensation      ::  Stemming, plurals, & possessives (⚠️ planned - Issue #21)"]
@@ -433,7 +433,7 @@ node src/index.js ./my_folder/ --format=md
 
 The v1.2.0 AnalyticsBot engine supports multithreading and memoization caching. You can control these via CLI arguments:
 
-* `node src/index.js ./my_folder --workers=4` : Manually set the number of Node.js worker threads (defaults to max CPU cores).
+* `node src/index.js ./my_folder --workers=4` : Manually set the number of Node.js worker processes (defaults to max CPU cores).
 * `node src/index.js ./my_folder --clear-cache` : Bypasses the `.analytics_cache.json` file and forces a fresh read of all documents.
 * `node src/index.js ./my_folder --format=csv` : Exports the final report as a spreadsheet-compatible `.csv` file.
 
@@ -471,7 +471,9 @@ npm start -- "D:\path\to\UAP File Dumps" --format=md
 
 ### Worker memory limit
 
-`UAP_WORKER_MEMORY_MB` (default `1024`) caps the JavaScript heap of each worker thread. A worker that goes over it stops with a warning naming the file, and a new one reads the files that are left. Page images are outside that heap; they stay small because a scanned PDF is read one page at a time. A `--max-old-space-size` in `NODE_OPTIONS` overrides the limit.
+`UAP_WORKER_MEMORY_MB` (default `1024`) caps the JavaScript heap of each worker. A worker is a process of its own, because on Node 24 the heap limit of a worker thread does not hold. A worker that goes over it stops with a warning naming the file, and a new one reads the files that are left. Page images are outside that heap; they stay small because a scanned PDF is read one page at a time. It wins over a `--max-old-space-size` in `NODE_OPTIONS`, but not over one given to `node` on the command line.
+
+A PDF with a page that failed, or with a damaged page picture, gets a warning and is not stored in `.analytics_cache.json`, so the next run reads it again.
 
 <br>
 <br>

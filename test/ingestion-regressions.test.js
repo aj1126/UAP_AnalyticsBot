@@ -39,7 +39,7 @@ test('cache eviction does not remove sibling directory entries', async () => {
             path.join(workspace, '.analytics_cache.json'),
             JSON.stringify(
                 {
-                    version: 1,
+                    version: 2,
                     entries: {
                         [staleSourceFile]: { fingerprint: 'old', data: { fileName: 'stale.txt' } },
                         [staleSiblingFile]: { fingerprint: 'old', data: { fileName: 'stale.txt' } },

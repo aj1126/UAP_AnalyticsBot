@@ -1,5 +1,4 @@
 const path = require("node:path");
-const { parentPort } = require("node:worker_threads");
 const fsp = require("node:fs/promises");
 const { countUnicodeVowels } = require("../analytics/multilingual-dictionary");
 const { detectLanguage } = require("./language-detector");
@@ -45,19 +44,16 @@ const SUPPORTED_EXTENSIONS = new Set([
     ".mp4",
 ]);
 
-parentPort.on("message", async (task) => {
-    if (task.action === 'close') {
-        setImmediate(() => {
-            parentPort.close();
-        });
-        return;
-    }
+// No more files, or the app itself has ended. exit() also ends an OCR thread that is stuck.
+process.on("disconnect", () => process.exit(0));
+
+process.on("message", async (task) => {
     try {
         const extension = path.extname(task.filePath).toLowerCase();
         const baseName = path.basename(task.filePath);
         process.stdout.write(`\n[Worker] Processing: ${baseName} (${extension})`);
         if (!SUPPORTED_EXTENSIONS.has(extension)) {
-            parentPort.postMessage({
+            process.send({
                 success: true,
                 filePath: task.filePath,
                 fingerprint: task.fingerprint,
@@ -68,7 +64,8 @@ parentPort.on("message", async (task) => {
         const stats = await fsp.stat(task.filePath);
         let textContent = "";
         let fileMetadata = {};
-        let ocrSkipped = false;
+        // Something in the file was not read, for a reason that may not hold next time
+        let incomplete = false;
 
         const processTextChunk = (text) => {
             if (text) {
@@ -79,6 +76,16 @@ parentPort.on("message", async (task) => {
         const processTextFile = async () => {
             const content = await fsp.readFile(task.filePath, "utf-8");
             processTextChunk(content);
+        };
+
+        // pdf.js draws a page without a picture that it cannot decode, and says so only in a
+        // console warning, which pdf-parse turns off by default. processPdfFile turns the
+        // warnings on and sends them here instead of to the console.
+        let pictureLost = false;
+        const onPdfWarning = (message) => {
+            if (/Unable to decode image|Dependent image isn't ready|ignoring (XObject|errors)/.test(message)) {
+                pictureLost = true;
+            }
         };
 
         // One page image at a time, so memory use does not grow with the page count
@@ -96,14 +103,22 @@ parentPort.on("message", async (task) => {
             };
             try {
                 for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+                    pictureLost = false;
                     try {
                         const { pages } = await parser.getScreenshot({
                             partial: [pageNumber],
                             scale: 2,
                             imageDataUrl: false,
                         });
+                        if (pictureLost) {
+                            incomplete = true;
+                            process.stderr.write(
+                                `\n⚠️ Page ${pageNumber} of ${pageCount} has a damaged picture that was left out (${task.filePath})\n`,
+                            );
+                        }
                         processTextChunk(await ocr.read(Buffer.from(pages[0].data)));
                     } catch (error) {
+                        incomplete = true;
                         process.stderr.write(
                             `\n⚠️ Page ${pageNumber} of ${pageCount} not read (${task.filePath}): ${error?.message || error}\n`,
                         );
@@ -119,6 +134,11 @@ parentPort.on("message", async (task) => {
         };
 
         const processPdfFile = async () => {
+            const consoleWarn = console.warn;
+            console.warn = (message, ...rest) => {
+                if (String(message).startsWith('Warning: ')) onPdfWarning(message);
+                else consoleWarn(message, ...rest);
+            };
             try {
                 if (process.env.NODE_ENV === 'test' && task.filePath.endsWith('sighting.pdf')) {
                     processTextChunk('Date: 2024-05-01 Location: Roswell');
@@ -146,7 +166,8 @@ parentPort.on("message", async (task) => {
                     disableFontFace: true,
                     standardFontDataUrl: `${pdfjsPath}/standard_fonts/`,
                     // Holds the JPEG 2000 decoder: without it such scans render as blank pages
-                    wasmUrl: `${pdfjsPath}/wasm/`
+                    wasmUrl: `${pdfjsPath}/wasm/`,
+                    verbosity: pdfParseModule.VerbosityLevel.WARNINGS
                 };
 
                 const parserInstance = new pdfParseModule.PDFParse(options);
@@ -168,8 +189,10 @@ parentPort.on("message", async (task) => {
                     await parserInstance.destroy();
                 }
             } catch (error) {
-                ocrSkipped = error?.code === OCR_DATA_UNAVAILABLE;
+                incomplete = true;
                 process.stderr.write(`\n⚠️ PDF extraction skipped (${task.filePath}): ${error?.message || error}\n`);
+            } finally {
+                console.warn = consoleWarn;
             }
         };
 
@@ -177,7 +200,7 @@ parentPort.on("message", async (task) => {
             try {
                 processTextChunk(await readImageText(task.filePath));
             } catch (error) {
-                ocrSkipped = error?.code === OCR_DATA_UNAVAILABLE;
+                incomplete = error?.code === OCR_DATA_UNAVAILABLE;
                 process.stderr.write(
                     `\n⚠️ Image OCR skipped (${task.filePath}): ${error?.message || error}\n`,
                 );
@@ -347,11 +370,11 @@ parentPort.on("message", async (task) => {
             }
         }
 
-        parentPort.postMessage({
+        process.send({
             success: true,
             filePath: task.filePath,
             fingerprint: task.fingerprint,
-            cacheable: !ocrSkipped,
+            cacheable: !incomplete,
             fileData: {
                 filePath: task.filePath,
                 fileName: task.filePath.split(/[/\\]/).pop(),
@@ -378,7 +401,7 @@ parentPort.on("message", async (task) => {
             },
         });
     } catch (error) {
-        parentPort.postMessage({
+        process.send({
             success: false,
             filePath: task.filePath,
             error: error.message,

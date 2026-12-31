@@ -23,9 +23,9 @@ The project's pipeline follows a structured three-step domain loop: **Ingest ➔
 ```mermaid
 flowchart TD
     subgraph Ingestion["🔍 Ingestion Layer (src/ingestion/)"]
-        A[File Walkers] -->|Parallelize| B[Worker Thread Pool]
+        A[File Walkers] -->|Parallelize| B[Worker Process Pool]
         B -->|Check Cache| C[.analytics_cache.json]
-        B -->|PDF/Scan| D[pdf-parse / MuPDF + Tesseract]
+        B -->|PDF/Scan| D[pdf-parse + Tesseract]
         B -->|Video| E[video_ingestion.py helper]
     end
 
@@ -56,9 +56,9 @@ flowchart TD
 
 ### 1. Ingestion Layer
 * **Text / Document ingestion:** Parses `.txt`, `.md`, `.json`, `.csv`, and `.log` files.
-* **Worker Thread Pool:** Offloads file reading and parsing to background threads (`src/ingestion/worker.js`) to prevent blocking the main V8 event loop.
+* **Worker Process Pool:** Offloads file reading and parsing to background processes (`src/ingestion/worker.js`), each with its own memory limit, to prevent blocking the main V8 event loop.
 * **Cache Fingerprinting:** Utilizes MD5 hashing of file content to populate `.analytics_cache.json` for rapid incremental processing.
-* **OCR & PDF Fallback:** Direct parsing of vector PDFs using `pdf-parse`. If text geometry is corrupted/scanned, it uses `mupdf` to rasterize page frames and passes the image buffers to `tesseract.js` for character recognition.
+* **OCR & PDF Fallback:** Direct parsing of vector PDFs using `pdf-parse`. If text geometry is corrupted/scanned, `pdf-parse` also draws every page as an image, one at a time, and `tesseract.js` reads the text from each.
 * **Multimedia Offloading:** Spawns a Python child process (`scripts/video_ingestion.py`) to extract video duration, demux audio tracks for Whisper transcription, and run keyframe OCR.
 
 ### 2. Analytics Engine
@@ -83,9 +83,9 @@ flowchart TD
 
 During our deep-dive analysis of the codebase, we uncovered the following key observations:
 
-### 1. ⚙️ Worker Thread Safety and Graceful Teardown
+### 1. ⚙️ Worker Safety and Graceful Teardown
 * **Observation:** Project rules enforce wrapping `worker.terminate()` inside `setImmediate()` to prevent re-entrancy segfaults during isolate destruction.
-* **Verdict:** ✅ **Conforms.** `src/ingestion/file-ingestion.js` (lines 142-145) correctly implements this safety wrapper, and the worker threads shut down without native V8 crash symptoms.
+* **Verdict:** ✅ **No longer applies.** `src/ingestion/file-ingestion.js` now runs each worker as its own process and ends it by closing its channel, so no thread is terminated.
 
 ### 2. 🗃️ SQLite Database Isolation
 * **Observation:** Tests are prohibited from mutating the primary database file (`uap_telemetry.db`).
@@ -113,7 +113,7 @@ During our deep-dive analysis of the codebase, we uncovered the following key ob
   * `src/datapools/datapool-db.js`: **62.31%** line coverage.
   * `src/gui/server.js`: **79.40%** line coverage.
 * **Recommendation:** Expand unit testing targets for:
-  * Worker error handling, actual PDF rasterization via `mupdf`, and image OCR branches.
+  * Worker error handling, actual PDF page drawing via `pdf-parse`, and image OCR branches.
   * Edge cases in raw sqlite data pool connections.
   * Router mock tests for the GUI dashboard server.
 

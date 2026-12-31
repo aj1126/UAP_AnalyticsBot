@@ -67,8 +67,7 @@ async function withFolder(contents, fn, { stub = true } = {}) {
             script, require.resolve('../src/ingestion/file-ingestion'), source, output,
         ], {
             cwd: root,
-            // NODE_OPTIONS: a --max-old-space-size there would change the worker limit
-            env: { ...process.env, NODE_OPTIONS: '', UAP_TESSDATA_DIR: root, UAP_OCR_OFFLINE: '', ...env },
+            env: { ...process.env, UAP_TESSDATA_DIR: root, UAP_OCR_OFFLINE: '', ...env },
             // Shorter than the tests' own limit, which would leave this process running
             timeout: 50000,
             killSignal: 'SIGKILL',
@@ -162,7 +161,10 @@ test('files cached before the every-page fix are read again', { timeout: 60000 }
 
 test('a worker over its memory limit loses only the file it was reading', { timeout: 60000 }, async () => {
     await withFolder({ 'hog.png': '', 'note-1.txt': 'Phoenix', 'note-2.txt': 'Roswell' }, async ({ read }) => {
-        const { texts, stderr } = await read({ UAP_WORKER_MEMORY_MB: '64' });
+        const { texts, stderr } = await read({
+            UAP_WORKER_MEMORY_MB: '64',
+            NODE_OPTIONS: '--max-old-space-size=8192', // the worker's own limit must win
+        });
         assert.deepEqual(Object.keys(texts).sort(), ['note-1.txt', 'note-2.txt']);
         assert.match(stderr, /Worker stopped, file not read .*hog\.png.*memory limit/);
     });
