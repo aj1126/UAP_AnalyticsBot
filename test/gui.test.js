@@ -1,7 +1,9 @@
 process.env.NODE_ENV = 'test';
+delete process.env.UAP_GUI_FOLDER; // a folder saved for daily use must not change this test
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const server = require('../src/gui/server');
 
@@ -51,7 +53,7 @@ test('GUI Backend API Integration Suite', async (t) => {
         assert.equal(res.status, 200);
         
         const data = await res.json();
-        assert.equal(data.currentPath, targetPath);
+        assert.equal(data.currentPath, fs.realpathSync.native(targetPath));
         assert.ok(data.directories.includes('gui') || data.directories.includes('analytics'));
     });
 

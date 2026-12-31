@@ -48,15 +48,16 @@ async function saveCache(entries) {
     }
 }
 
-async function walkFiles(dir, fileList = []) {
+// followLink(path) decides about entries that are links; without it every link is followed
+async function walkFiles(dir, fileList = [], followLink = () => true) {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
             if (entry.name !== 'data_exports' && entry.name !== '.git') {
-                await walkFiles(fullPath, fileList);
+                await walkFiles(fullPath, fileList, followLink);
             }
-        } else {
+        } else if (!entry.isSymbolicLink() || followLink(fullPath)) {
             const ext = path.extname(entry.name).toLowerCase();
             if (entry.name.endsWith('.en.txt')) {
                 // Exclude translation sidecar files from primary document walk
@@ -80,7 +81,7 @@ async function ingestDirectory(sourceDirectory, options = {}) {
     }
 
     const cache = await loadCache();
-    const allFilePaths = await walkFiles(sourceDirectory);
+    const allFilePaths = await walkFiles(sourceDirectory, [], options.followLink);
     
     const pathsToProcess = [];
     const finalFiles = [];

@@ -6,6 +6,16 @@
       "description": "Run the active Node CLI and emit a JSON analytics report."
     },
     {
+      "script": "gui",
+      "display": "npm run gui",
+      "description": "Open the web page on this PC only (127.0.0.1)."
+    },
+    {
+      "script": "gui:phone",
+      "display": "npm run gui:phone",
+      "description": "Open the web page to other devices on your network, with a password."
+    },
+    {
       "script": "test",
       "display": "npm test",
       "description": "Run the current Node test suite."

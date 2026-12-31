@@ -8,6 +8,7 @@
  * 3. Zero-dependency heuristic & terminology translation fallback
  */
 
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -205,6 +206,40 @@ async function translateToEnglish(text, sourceLang) {
 }
 
 /**
+ * The last line of a copy. It holds a fingerprint of the text above it, so it proves that the
+ * bot made the file and that nobody has edited it since.
+ */
+function copyMark(text) {
+    const fingerprint = crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+    return `[English copy made by UAP AnalyticsBot, ${fingerprint}]`;
+}
+
+function isOwnCopy(content) {
+    const match = /^([\s\S]*)\n(\[English copy made by [^\n]*\])\n$/.exec(content);
+    return match !== null && match[2] === copyMark(match[1]);
+}
+
+/**
+ * Writes an English copy, but never over a file that the bot did not make.
+ * @returns {Promise<string|null>} The path, or null when another file is in the way
+ */
+async function writeCopy(copyPath, text) {
+    const content = `${text}\n${copyMark(text)}\n`;
+    try {
+        await fs.writeFile(copyPath, content, { encoding: 'utf-8', flag: 'wx' });
+        return copyPath;
+    } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+    }
+    if (!isOwnCopy(await fs.readFile(copyPath, 'utf-8').catch(() => ''))) {
+        process.stderr.write(`\n⚠️ No English copy written, because this file is not the bot's own: ${copyPath}\n`);
+        return null;
+    }
+    await fs.writeFile(copyPath, content, 'utf-8');
+    return copyPath;
+}
+
+/**
  * Generates an English translation copy (sidecar file) for non-English source files.
  * @param {string} filePath - Absolute path to original file
  * @param {string} textContent - Original text content
@@ -233,16 +268,14 @@ async function generateEnglishCopy(filePath, textContent, options = {}) {
         const defaultSidecar = path.join(parsedPath.dir, `${parsedPath.name}.en.txt`);
         
         try {
-            await fs.writeFile(defaultSidecar, translatedText, 'utf-8');
-            sidecarPath = defaultSidecar;
+            sidecarPath = await writeCopy(defaultSidecar, translatedText);
         } catch {
             // If the source directory is read-only, write to local translation cache
             try {
                 const fallbackDir = options.sidecarDir || path.join(process.cwd(), '.analytics_translations');
                 await fs.mkdir(fallbackDir, { recursive: true });
                 const cachedSidecar = path.join(fallbackDir, `${parsedPath.name}.en.txt`);
-                await fs.writeFile(cachedSidecar, translatedText, 'utf-8');
-                sidecarPath = cachedSidecar;
+                sidecarPath = await writeCopy(cachedSidecar, translatedText);
             } catch {
                 // Non-blocking fallback
             }

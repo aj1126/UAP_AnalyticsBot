@@ -224,3 +224,52 @@ test('Integration - ingestDirectory handles multilingual files and generates sid
         await fs.rm(tempWorkspace, { recursive: true, force: true });
     }
 });
+
+test('English copies - a file the bot did not make is never replaced', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'uap-copy-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const source = path.join(dir, 'bericht.txt');
+    const copy = path.join(dir, 'bericht.en.txt');
+    const german = (word) => `Der Flugkörper wurde in der Nacht über ${word} beobachtet und war nicht zu hören.`;
+    await fs.writeFile(source, german('Berlin'));
+
+    await t.test('a file you wrote', async () => {
+        await fs.writeFile(copy, 'My own translation\n');
+        const result = await generateEnglishCopy(source, german('Berlin'));
+        assert.equal(await fs.readFile(copy, 'utf-8'), 'My own translation\n');
+        assert.equal(result.sidecarPath, null);
+        assert.ok(result.translatedText, 'the analysis still gets the translation');
+    });
+    await t.test('an empty file you made', async () => {
+        await fs.writeFile(copy, '');
+        await generateEnglishCopy(source, german('Berlin'));
+        assert.equal(await fs.readFile(copy, 'utf-8'), '');
+    });
+    await t.test("the bot's own copy is brought up to date", async () => {
+        await fs.rm(copy);
+        assert.equal((await generateEnglishCopy(source, german('Berlin'))).sidecarPath, copy);
+        assert.equal((await generateEnglishCopy(source, german('Hamburg'))).sidecarPath, copy);
+        assert.match(await fs.readFile(copy, 'utf-8'), /Hamburg/);
+    });
+    await t.test("the bot's copy after you edited it", async () => {
+        const edited = (await fs.readFile(copy, 'utf-8')).replace('Hamburg', 'Hamburg harbor');
+        await fs.writeFile(copy, edited);
+        await generateEnglishCopy(source, german('Bremen'));
+        assert.equal(await fs.readFile(copy, 'utf-8'), edited);
+    });
+    await t.test('a file you wrote in the folder for copies that cannot go beside the source', async () => {
+        const sidecarDir = path.join(dir, 'copies');
+        await fs.mkdir(sidecarDir);
+        const kept = path.join(sidecarDir, 'gone.en.txt');
+        await fs.writeFile(kept, 'My own translation\n');
+        await generateEnglishCopy(path.join(dir, 'no-such-folder', 'gone.txt'), german('Berlin'), { sidecarDir });
+        assert.equal(await fs.readFile(kept, 'utf-8'), 'My own translation\n');
+    });
+    await t.test('from npm start', async () => {
+        await fs.writeFile(copy, 'My own translation\n');
+        const { execFile } = require('node:child_process');
+        await require('node:util').promisify(execFile)(process.execPath,
+            [path.join(__dirname, '../src/index.js'), dir, '--workers=1'], { cwd: path.join(dir, 'copies') });
+        assert.equal(await fs.readFile(copy, 'utf-8'), 'My own translation\n');
+    });
+});
