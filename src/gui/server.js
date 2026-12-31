@@ -5,6 +5,7 @@
 
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { exec } = require('child_process');
 
@@ -17,6 +18,17 @@ const { buildPredictiveAnalytics } = require('../analytics/predictive');
 const { buildPrescriptiveAnalytics } = require('../analytics/prescriptive');
 const db = require('../telemetry/db');
 const datapoolDb = require('../datapools/datapool-db');
+const { readAccess, isInside, resolveInside, leadsInside, refuseRequest } = require('./access');
+
+let access;
+try {
+    access = readAccess();
+} catch (error) {
+    if (require.main !== module) throw error;
+    console.error(`\nThe page did not start. ${error.message}\n`);
+    process.exitCode = 1;
+    return;
+}
 
 // Ensure database tables are initialized
 try {
@@ -39,12 +51,7 @@ try {
  */
 class FolderExplorerService {
     static browse(targetPath) {
-        let current = targetPath ? path.resolve(targetPath) : process.cwd();
-        
-        // Safety check: if path doesn't exist, fallback to process.cwd()
-        if (!fs.existsSync(current)) {
-            current = process.cwd();
-        }
+        let current = resolveInside(access.folder, targetPath || access.folder);
 
         const stat = fs.statSync(current);
         if (!stat.isDirectory()) {
@@ -70,28 +77,47 @@ class FolderExplorerService {
         directories.sort();
         files.sort();
 
-        // Safe determination of parent directory
-        const parent = path.dirname(current);
-        const isRoot = (parent === current);
-
         return {
             currentPath: current,
-            parentPath: isRoot ? null : parent,
+            parentPath: current === access.folder ? null : path.dirname(current),
             directories,
             files
         };
     }
 }
 
+// Files that are links are read only if they stay inside the chosen folder
+const ingestOptions = { followLink: (linkPath) => leadsInside(access.folder, linkPath) };
+
 /**
  * Application Service: Coordinates Report Generation
  */
 class ReportCoordinator {
     static async generate(folderPath) {
-        if (!folderPath || !fs.existsSync(folderPath)) {
-            throw new Error(`Invalid source path: ${folderPath}`);
-        }
-        return await generateAnalyticsReport(folderPath);
+        return await generateAnalyticsReport(resolveInside(access.folder, folderPath), ingestOptions);
+    }
+}
+
+/**
+ * Application Service: Saved snapshots hold file text, so those from other folders stay hidden
+ */
+class SnapshotService {
+    static listIngestions() {
+        return datapoolDb.getIngestionsList()
+            .filter((ingestion) => isInside(access.folder, ingestion.source_directory));
+    }
+
+    static listDataPools() {
+        const visible = new Set(this.listIngestions().map((ingestion) => ingestion.id));
+        return datapoolDb.getDataPoolsList().map((pool) => ({
+            ...pool,
+            ingestions: pool.ingestions.filter((ingestion) => visible.has(ingestion.id))
+        }));
+    }
+
+    static filesInPool(poolId) {
+        return datapoolDb.getFilesInPool(poolId)
+            .filter((file) => file.filePath && isInside(access.folder, file.filePath));
     }
 }
 
@@ -140,14 +166,10 @@ class TelemetryRepository {
 const PORT = process.env.PORT || 3000;
 
 const server = http.createServer((req, res) => {
-    // CORS Headers for dynamic front-ends
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-    if (req.method === 'OPTIONS') {
-        res.writeHead(200);
-        res.end();
+    const refusal = refuseRequest(req.headers, access);
+    if (refusal) {
+        res.writeHead(refusal.status, { 'Content-Type': 'text/plain', ...refusal.headers });
+        res.end(refusal.message);
         return;
     }
 
@@ -177,7 +199,7 @@ const server = http.createServer((req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(data));
         } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.writeHead(err.status || 500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: err.message }));
         }
         return;
@@ -194,7 +216,7 @@ const server = http.createServer((req, res) => {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(report));
             } catch (err) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.writeHead(err.status || 400, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: err.message }));
             }
         });
@@ -217,7 +239,7 @@ const server = http.createServer((req, res) => {
     // Route: API List Ingestions
     if (pathname === '/api/ingestions' && req.method === 'GET') {
         try {
-            const list = datapoolDb.getIngestionsList();
+            const list = SnapshotService.listIngestions();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(list));
         } catch (err) {
@@ -237,12 +259,12 @@ const server = http.createServer((req, res) => {
                 if (!payload.name || !payload.path) {
                     throw new Error("Missing 'name' or 'path' in request body.");
                 }
-                const ingestionResult = await ingestDirectory(payload.path);
+                const ingestionResult = await ingestDirectory(resolveInside(access.folder, payload.path), ingestOptions);
                 const ingestionId = datapoolDb.saveIngestion(payload.name, ingestionResult.sourceDirectory, ingestionResult.files);
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ success: true, id: ingestionId }));
             } catch (err) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.writeHead(err.status || 400, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: err.message }));
             }
         });
@@ -266,7 +288,7 @@ const server = http.createServer((req, res) => {
     // Route: API List Data Pools
     if (pathname === '/api/datapools' && req.method === 'GET') {
         try {
-            const list = datapoolDb.getDataPoolsList();
+            const list = SnapshotService.listDataPools();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(list));
         } catch (err) {
@@ -353,7 +375,7 @@ const server = http.createServer((req, res) => {
     if (pathname.startsWith('/api/datapools/') && pathname.endsWith('/analyze') && req.method === 'GET') {
         try {
             const poolId = pathname.split('/')[3];
-            const files = datapoolDb.getFilesInPool(poolId);
+            const files = SnapshotService.filesInPool(poolId);
             if (files.length === 0) {
                 throw new Error("No files linked in this data pool. Link at least one saved ingestion containing files first.");
             }
@@ -382,16 +404,25 @@ const server = http.createServer((req, res) => {
 
 // Start listening if executed directly
 if (require.main === module) {
-    server.listen(PORT, () => {
+    server.listen(PORT, access.phone ? '0.0.0.0' : '127.0.0.1', () => {
         console.log(`====================================================`);
-        console.log(`🚀 UAP AnalyticsBot Dashboard online: http://localhost:${PORT}`);
+        console.log(`🚀 UAP AnalyticsBot Dashboard online: http://127.0.0.1:${PORT}`);
+        console.log(`📁 Folder it can read: ${access.folder}${access.folderChosen ? '' : ' (set UAP_GUI_FOLDER to choose another)'}`);
+        if (access.phone) {
+            const addresses = Object.values(os.networkInterfaces()).flat()
+                .filter((entry) => entry.family === 'IPv4' && !entry.internal);
+            for (const { address } of addresses) {
+                console.log(`📱 On your phone: http://${address}:${PORT}`);
+            }
+            console.log(`⚠️ Not encrypted: use it on your home Wi-Fi only.`);
+        }
         console.log(`====================================================`);
 
         // Automatically launch browser on Windows when not in testing mode
         if (process.env.NODE_ENV !== 'test') {
             setTimeout(() => {
                 try {
-                    exec(`start http://localhost:${PORT}`);
+                    exec(`start http://127.0.0.1:${PORT}`);
                 } catch (e) {
                     // Fail silently if browser cannot be launched
                 }

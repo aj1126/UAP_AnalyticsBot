@@ -145,7 +145,7 @@ test('Analyze Folder reads the chosen folder, but no file that is a link out of 
     assert.ok(res.text.includes(ALLOWED));
     if (!linkedFile) return t.skip('this Windows account may not make file links');
     assert.equal(res.text.includes(SECRET), false);
-    assert.equal(res.json().descriptive.filesIngested, 2);
+    assert.equal(res.json().descriptive.fileCount, 2);
 });
 
 test('snapshots saved earlier from another folder stay hidden', async (t) => {
@@ -180,4 +180,24 @@ test('snapshots saved earlier from another folder stay hidden', async (t) => {
         assert.ok(res.text.includes(ALLOWED));
         assert.equal(res.text.includes(SECRET), false);
     });
+});
+
+test('the folder check follows Windows rules for drives, shares and capitals', () => {
+    const { isInside } = require('../src/gui/access');
+    const cases = [
+        ['D:\\UAP File Dumps', 'D:\\UAP File Dumps', true],
+        ['D:\\UAP File Dumps', 'd:\\uap file dumps\\Release 06', true],
+        ['D:\\UAP File Dumps', 'D:/UAP File Dumps/Release 06', true],
+        ['D:\\UAP File Dumps', 'D:\\UAP File Dumps\\..notes', true],
+        ['D:\\', 'D:\\anything', true],
+        ['D:\\UAP File Dumps', 'D:\\', false],
+        ['D:\\UAP File Dumps', 'D:\\UAP File Dumps Private', false],
+        ['D:\\UAP File Dumps', 'D:\\UAP File Dumps\\..\\Private', false],
+        ['D:\\UAP File Dumps', 'C:\\UAP File Dumps', false],
+        ['D:\\UAP File Dumps', '\\\\other-pc\\share', false],
+        ['D:\\UAP File Dumps', '\\\\?\\D:\\UAP File Dumps', false]
+    ];
+    for (const [folder, target, expected] of cases) {
+        assert.equal(isInside(folder, target, path.win32), expected, `${folder} -> ${target}`);
+    }
 });

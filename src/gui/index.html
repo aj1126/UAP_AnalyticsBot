@@ -648,15 +648,143 @@
         .link-badge button:hover {
             color: var(--color-error);
         }
+        .link-select {
+            height: 32px;
+            padding: 6px 10px;
+            font-size: 12px;
+        }
+        .form-row {
+            display: flex;
+            gap: 8px;
+        }
+
+        /* Folder menu on small screens: closed until asked for, then above the report */
+        .folder-bar, .folder-close, .folder-backdrop {
+            display: none;
+        }
+
+        @media (max-width: 900px) {
+            .sidebar {
+                position: fixed;
+                inset: 0 auto 0 0;
+                z-index: 20;
+                width: min(320px, 86vw);
+                background-color: #0f172a;
+                transform: translateX(-100%);
+                visibility: hidden;
+                transition: transform 0.2s, visibility 0.2s;
+            }
+            .folders-open .sidebar {
+                transform: none;
+                visibility: visible;
+            }
+            .folders-open .folder-backdrop {
+                display: block;
+                position: fixed;
+                inset: 0;
+                z-index: 10;
+                background: rgba(0, 0, 0, 0.6);
+            }
+            body.folders-open {
+                overflow: hidden;
+            }
+            .folder-bar {
+                display: block;
+                position: sticky;
+                top: 0;
+                z-index: 5;
+                margin: 0 -16px 16px;
+                padding: 8px 16px;
+                background-color: var(--bg-base);
+                border-bottom: 1px solid var(--border-color);
+            }
+            .folder-close {
+                display: block;
+                margin-left: auto;
+            }
+            .folder-close, .folder-bar .btn {
+                min-height: 44px;
+                padding: 8px 16px;
+            }
+            .sidebar-header {
+                padding: 12px 16px;
+            }
+            .explorer-item {
+                min-height: 44px;
+                overflow-wrap: anywhere;
+            }
+
+            .main-content {
+                min-width: 0;
+                padding: 0 16px 24px;
+                overflow: visible;
+            }
+            .dashboard-header, .tabs {
+                margin-bottom: 16px;
+            }
+            .dashboard-title h1 {
+                font-size: 18px;
+                overflow-wrap: anywhere;
+            }
+            .tabs {
+                overflow-x: auto;
+                white-space: nowrap;
+            }
+            .tab-btn {
+                flex-shrink: 0;
+                min-height: 44px;
+            }
+            .tab-btn.active::after {
+                bottom: 0;
+            }
+            .empty-state {
+                padding: 40px 0;
+            }
+
+            .card, .form-section {
+                padding: 16px;
+                overflow-x: auto;
+            }
+            .stat-grid, .gauge-grid {
+                grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+                gap: 12px;
+            }
+            .data-table th, .data-table td {
+                padding: 10px 8px;
+            }
+            .datapools-container {
+                grid-template-columns: minmax(0, 1fr);
+            }
+            .form-row {
+                flex-wrap: wrap;
+            }
+            .item-name, .item-meta {
+                overflow-wrap: anywhere;
+            }
+            .action-btn, .link-badge button {
+                min-width: 44px;
+                min-height: 44px;
+                justify-content: center;
+            }
+            /* iPhones zoom the page in on a text field with smaller letters */
+            .explorer-path-input,
+            .form-group input, .form-group textarea, .form-group select, .link-select {
+                font-size: 16px;
+            }
+            .link-select {
+                height: 44px;
+            }
+        }
     </style>
 </head>
 <body>
 
     <!-- SIDEBAR: Local Explorer -->
-    <aside class="sidebar">
+    <aside class="sidebar" id="folderMenu">
         <header class="sidebar-header">
             <div class="logo-icon"></div>
             <div class="logo-text">UAP AnalyticsBot</div>
+            <button class="btn btn-secondary folder-close" onclick="setFolderMenu(false)">Close</button>
         </header>
         
         <div class="explorer-section">
@@ -678,9 +806,14 @@
         </div>
     </aside>
 
+    <div class="folder-backdrop" onclick="setFolderMenu(false)"></div>
+
     <!-- MAIN PANEL -->
     <main class="main-content">
-        
+        <div class="folder-bar">
+            <button class="btn btn-secondary" id="folderToggle" aria-controls="folderMenu" aria-expanded="false" onclick="setFolderMenu(true)">☰ Folders</button>
+        </div>
+
         <header class="dashboard-header">
             <div class="dashboard-title">
                 <h1 id="titlePath">Workspace Dashboard</h1>
@@ -706,7 +839,7 @@
         <!-- Initial/Empty View -->
         <div id="emptyState" class="empty-state">
             <div class="empty-state-title">No Folder Analyzed Yet</div>
-            <p>Select a folder in the explorer sidebar and click **Analyze Folder** to process files.</p>
+            <p>Select a folder in the folder list and choose Analyze Folder to process files.</p>
         </div>
 
         <!-- TAB: Descriptive -->
@@ -871,7 +1004,7 @@
                     </div>
                     <div class="form-group">
                         <label>Target Ingestion Folder</label>
-                        <div style="display: flex; gap: 8px;">
+                        <div class="form-row">
                             <input type="text" id="ingestionPath" readonly placeholder="Select a folder in explorer sidebar..." style="flex-grow: 1;" />
                             <button class="btn" onclick="saveNewIngestion()">Save Snapshot</button>
                         </div>
@@ -930,7 +1063,16 @@
                     loadExplorer(e.target.value);
                 }
             });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') setFolderMenu(false);
+            });
         });
+
+        // Small screens only: elsewhere the folder menu is always visible
+        function setFolderMenu(open) {
+            document.body.classList.toggle('folders-open', open);
+            document.getElementById('folderToggle').setAttribute('aria-expanded', String(open));
+        }
 
         // Tab Switching controller
         function switchTab(tabId) {
@@ -1021,6 +1163,7 @@
             const panels = document.querySelectorAll('.tab-panel');
 
             // Set loading state
+            setFolderMenu(false);
             loader.style.display = 'flex';
             empty.style.display = 'none';
             panels.forEach(p => p.style.display = 'none');
@@ -1406,7 +1549,7 @@
                                 ${linksMarkup}
                             </div>
                             <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center;">
-                                <select id="linkSelect_${pool.id}" style="padding: 6px 10px; font-size: 12px; height: 32px;" onchange="linkIngestion(${pool.id}, this.value)">
+                                <select id="linkSelect_${pool.id}" class="link-select" onchange="linkIngestion(${pool.id}, this.value)">
                                     ${optionsMarkup}
                                 </select>
                             </div>

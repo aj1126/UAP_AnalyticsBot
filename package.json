@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node src/index.js",
     "gui": "node src/gui/server.js",
+    "gui:phone": "node src/gui/server.js --phone",
     "diagnose": "node scripts/diagnostics.js",
     "sync:packs": "node scripts/sync-government-packs.js",
     "sync:check": "node scripts/sync-government-packs.js --check",

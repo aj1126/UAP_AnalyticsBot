@@ -122,19 +122,20 @@ async function runDiagnostics() {
     
     const portCheck = () => {
         return new Promise((resolve) => {
-            const server = net.createServer();
-            server.once('error', (err) => {
-                if (err.code === 'EADDRINUSE') {
-                    resolve({ available: false, message: 'Port 3000 is currently occupied/blocked by another process.' });
+            // Connect instead of listening: Windows can let a second program listen on all
+            // addresses while the GUI holds 127.0.0.1, so listening would not notice it
+            const socket = net.connect(3000, '127.0.0.1');
+            socket.once('connect', () => {
+                socket.destroy();
+                resolve({ available: false, message: 'Port 3000 is currently occupied/blocked by another process.' });
+            });
+            socket.once('error', (err) => {
+                if (err.code === 'ECONNREFUSED') {
+                    resolve({ available: true, message: 'Port 3000 is open and available for GUI launch.' });
                 } else {
                     resolve({ available: false, message: `Port 3000 check encountered error: ${err.message}` });
                 }
             });
-            server.once('listening', () => {
-                server.close();
-                resolve({ available: true, message: 'Port 3000 is open and available for GUI launch.' });
-            });
-            server.listen(3000);
         });
     };
 

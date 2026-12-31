@@ -43,8 +43,53 @@ npm install
 ### Option 1: Visual Web GUI (Recommended)
 
 1. Double-click the **`gui.bat`** file in the root folder, or run `npm run gui` in your terminal.
-2. The bot will automatically spin up a local web server and launch your default browser to `http://localhost:3000`.
-3. Use the **Folder Explorer** panel on the left to select any local directory, and click **Analyze Folder** to see detailed visual statistics.
+2. The bot will automatically spin up a local web server and launch your default browser to `http://127.0.0.1:3000`.
+3. Use the **Folder Explorer** panel on the left to select a folder inside the one you chose (see below), and click **Analyze Folder** to see detailed visual statistics.
+
+#### Web page: folder and phone
+
+The page reads one folder and the folders inside it, nothing else. Choose it in PowerShell, from the project folder:
+
+```powershell
+$env:UAP_GUI_FOLDER = "D:\path\to\UAP File Dumps"
+npm run gui
+```
+
+That lasts until you close the window. To make `gui.bat` use the folder too, save it once, then open `gui.bat` again:
+
+```powershell
+[Environment]::SetEnvironmentVariable('UAP_GUI_FOLDER', 'D:\path\to\UAP File Dumps', 'User')
+```
+
+With no folder chosen, the page reads only the folder it is started from. Snapshots that you saved from other folders are hidden, not deleted: choose a folder that holds them to see them again.
+
+`npm run gui` and `gui.bat` answer on this PC only (`127.0.0.1`). To use the page on your phone, on the same Wi-Fi:
+
+1. Choose the folder as above.
+2. Set a password of at least 8 characters, letters and digits only, that you use nowhere else. PowerShell 7 hides it while you type, and it is gone when you close the window:
+
+   ```powershell
+   $env:UAP_GUI_PASSWORD = Read-Host 'Password for the phone' -MaskInput
+   ```
+
+3. Start phone mode. It does not start without a password and a folder:
+
+   ```powershell
+   npm run gui:phone
+   ```
+
+4. If Windows Firewall asks about Node.js, allow **private** networks only.
+5. On the phone, open the `http://...:3000` address printed after "On your phone". If there are several, try the one that starts with `192.168.` or `10.`.
+6. Sign in with any user name and that password.
+7. Press `Ctrl+C` in PowerShell to stop.
+
+> **Not encrypted:** phone mode uses plain `http`. Anyone who can watch your Wi-Fi traffic can read the password and the reports. Use it at home only, never on public or shared Wi-Fi, and never open the port on your router.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `UAP_GUI_FOLDER` | the folder it is started from | The one folder the page may read. Needed for phone mode |
+| `UAP_GUI_PASSWORD` | none | Password for phone mode. Not used by `npm run gui` |
+| `PORT` | `3000` | Port of the page |
 
 ### Option 2: 1-Click Drag-and-Drop Runner
 
