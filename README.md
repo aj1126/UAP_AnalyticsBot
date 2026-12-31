@@ -386,7 +386,7 @@ npm test
 > ### 🎨 Visual Web Dashboard (Recommended)
 > Simply double-click **`gui.bat`** at the root of the project.
 > This spins up the local server and automatically launches your default browser to browse directories, run analyses, and view telemetry metrics.
-> The page opens on this PC only and reads one folder that you choose. To choose it, or to use the page on your phone, see [Web page: folder and phone](docs/USER_GUIDE.md#web-page-folder-and-phone).
+> The page opens on this PC only and reads one folder that you choose. To use it on your phone, double-click **`gui-phone.bat`**. For the folder and the phone, see [Web page: folder and phone](docs/USER_GUIDE.md#web-page-folder-and-phone).
 
 ---
 

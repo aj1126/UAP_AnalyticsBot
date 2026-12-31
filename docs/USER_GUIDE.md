@@ -63,7 +63,11 @@ That lasts until you close the window. To make `gui.bat` use the folder too, sav
 
 With no folder chosen, the page reads only the folder it is started from. Snapshots that you saved from other folders are hidden, not deleted: choose a folder that holds them to see them again.
 
-`npm run gui` and `gui.bat` answer on this PC only (`127.0.0.1`). To use the page on your phone, on the same Wi-Fi:
+Links that lead out of the folder are refused. **Hard links** cannot be told apart from ordinary files, so a hard link in the folder is read even if the same file also has a name somewhere else.
+
+`npm run gui` and `gui.bat` answer on this PC only (`127.0.0.1`). To use the page on your phone, on the same Wi-Fi, save the folder once as above and double-click **`gui-phone.bat`**. Its window shows the address for the phone and a new password for that run. Sign in with any user name, and close the window to stop. If you have set `UAP_GUI_PASSWORD` yourself, it uses that one and does not show it.
+
+Or start it from PowerShell with a password of your own:
 
 1. Choose the folder as above.
 2. Set a password of at least 8 characters, letters and digits only, that you use nowhere else. PowerShell 7 hides it while you type, and it is gone when you close the window:
@@ -83,12 +87,14 @@ With no folder chosen, the page reads only the folder it is started from. Snapsh
 6. Sign in with any user name and that password.
 7. Press `Ctrl+C` in PowerShell to stop.
 
+After 5 wrong passwords in a row, the page refuses that device for 1 minute, even with the right password. Other devices are not affected.
+
 > **Not encrypted:** phone mode uses plain `http`. Anyone who can watch your Wi-Fi traffic can read the password and the reports. Use it at home only, never on public or shared Wi-Fi, and never open the port on your router.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `UAP_GUI_FOLDER` | the folder it is started from | The one folder the page may read. Needed for phone mode |
-| `UAP_GUI_PASSWORD` | none | Password for phone mode. Not used by `npm run gui` |
+| `UAP_GUI_PASSWORD` | none | Password for phone mode. `gui-phone.bat` makes one if it is not set. Not used by `npm run gui` |
 | `PORT` | `3000` | Port of the page |
 
 #### Web page: files kept in Google Drive
@@ -120,7 +126,7 @@ What to know first:
 - **Choose a small folder, not all of My Drive.** Analyze Folder reads every supported file in it and in the folders inside it, and Stream downloads each one.
 - **Google Docs, Sheets and Slides are skipped.** On the PC they are only links that open in the browser. Download them as PDF or text into the folder first.
 - **Drive shortcuts are skipped.** On Windows they are `.lnk` files. Choose the real folder instead.
-- **English copies land in Drive.** For a file that is not in English, the bot writes `<name>.en.txt` next to it, and Drive uploads it. It replaces a file that already has that name.
+- **English copies land in Drive.** For a file that is not in English, the bot writes `<name>.en.txt` next to it, and Drive uploads it. It never replaces a file of that name that it did not make, or its own copy once you have edited it. Copies from older versions carry no mark, so they are left alone too: delete one to get a new copy.
 - **The rest stays on the PC.** The cache and saved snapshots are written to the project folder, so they reach Drive only if the project folder is in Drive too.
 
 > **Not tested yet:** this follows Google's help pages and the bot's code. No Drive folder on Windows has been tried with it.

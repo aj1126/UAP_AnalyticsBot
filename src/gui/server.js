@@ -18,7 +18,14 @@ const { buildPredictiveAnalytics } = require('../analytics/predictive');
 const { buildPrescriptiveAnalytics } = require('../analytics/prescriptive');
 const db = require('../telemetry/db');
 const datapoolDb = require('../datapools/datapool-db');
-const { readAccess, isInside, resolveInside, leadsInside, refuseRequest } = require('./access');
+const {
+    MAX_BODY_BYTES,
+    readAccess,
+    isInsideByName,
+    resolveInside,
+    leadsInside,
+    refuseRequest
+} = require('./access');
 
 let access;
 try {
@@ -51,7 +58,7 @@ try {
  */
 class FolderExplorerService {
     static browse(targetPath) {
-        let current = resolveInside(access.folder, targetPath || access.folder);
+        let current = resolveInside(access, targetPath || access.folder);
 
         const stat = fs.statSync(current);
         if (!stat.isDirectory()) {
@@ -87,14 +94,14 @@ class FolderExplorerService {
 }
 
 // Files that are links are read only if they stay inside the chosen folder
-const ingestOptions = { followLink: (linkPath) => leadsInside(access.folder, linkPath) };
+const ingestOptions = { followLink: (linkPath) => leadsInside(access, linkPath) };
 
 /**
  * Application Service: Coordinates Report Generation
  */
 class ReportCoordinator {
     static async generate(folderPath) {
-        return await generateAnalyticsReport(resolveInside(access.folder, folderPath), ingestOptions);
+        return await generateAnalyticsReport(resolveInside(access, folderPath), ingestOptions);
     }
 }
 
@@ -104,7 +111,7 @@ class ReportCoordinator {
 class SnapshotService {
     static listIngestions() {
         return datapoolDb.getIngestionsList()
-            .filter((ingestion) => isInside(access.folder, ingestion.source_directory));
+            .filter((ingestion) => isInsideByName(access, ingestion.source_directory));
     }
 
     static listDataPools() {
@@ -117,7 +124,7 @@ class SnapshotService {
 
     static filesInPool(poolId) {
         return datapoolDb.getFilesInPool(poolId)
-            .filter((file) => file.filePath && isInside(access.folder, file.filePath));
+            .filter((file) => file.filePath && isInsideByName(access, file.filePath));
     }
 }
 
@@ -165,15 +172,52 @@ class TelemetryRepository {
 
 const PORT = process.env.PORT || 3000;
 
+function refuse(res, { status, message, headers }) {
+    res.writeHead(status, { 'Content-Type': 'text/plain', ...headers });
+    res.end(message);
+}
+
+/**
+ * Collects a request body and hands it on as text. The rest of a too large one is thrown away.
+ */
+function readBody(req, res, onBody) {
+    let chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+        if (size > MAX_BODY_BYTES) return;
+        size += chunk.length;
+        if (size > MAX_BODY_BYTES) {
+            chunks = [];
+            refuse(res, { status: 413, message: 'Request too large' });
+            return;
+        }
+        chunks.push(chunk);
+    });
+    req.on('end', () => {
+        if (size <= MAX_BODY_BYTES) onBody(Buffer.concat(chunks).toString('utf8'));
+    });
+}
+
 const server = http.createServer((req, res) => {
-    const refusal = refuseRequest(req.headers, access);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Two ways to say that no website may show this page in a frame: older and newer browsers
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+
+    const refusal = refuseRequest(req, access);
     if (refusal) {
-        res.writeHead(refusal.status, { 'Content-Type': 'text/plain', ...refusal.headers });
-        res.end(refusal.message);
+        refuse(res, refusal);
         return;
     }
 
-    const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
+    let parsedUrl;
+    try {
+        parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
+    } catch {
+        refuse(res, { status: 400, message: 'Not a web address' });
+        return;
+    }
     const pathname = parsedUrl.pathname;
 
     // Route: HTML Entry Point
@@ -207,9 +251,7 @@ const server = http.createServer((req, res) => {
 
     // Route: API Analyze Path
     if (pathname === '/api/analyze' && req.method === 'POST') {
-        let body = '';
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', async () => {
+        readBody(req, res, async (body) => {
             try {
                 const payload = JSON.parse(body);
                 const report = await ReportCoordinator.generate(payload.path);
@@ -251,15 +293,13 @@ const server = http.createServer((req, res) => {
 
     // Route: API Create Ingestion (Ingest folder & Save snapshot)
     if (pathname === '/api/ingestions' && req.method === 'POST') {
-        let body = '';
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', async () => {
+        readBody(req, res, async (body) => {
             try {
                 const payload = JSON.parse(body);
                 if (!payload.name || !payload.path) {
                     throw new Error("Missing 'name' or 'path' in request body.");
                 }
-                const ingestionResult = await ingestDirectory(resolveInside(access.folder, payload.path), ingestOptions);
+                const ingestionResult = await ingestDirectory(resolveInside(access, payload.path), ingestOptions);
                 const ingestionId = datapoolDb.saveIngestion(payload.name, ingestionResult.sourceDirectory, ingestionResult.files);
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ success: true, id: ingestionId }));
@@ -275,6 +315,11 @@ const server = http.createServer((req, res) => {
     if (pathname.startsWith('/api/ingestions/') && req.method === 'DELETE') {
         try {
             const id = pathname.split('/').pop();
+            if (!SnapshotService.listIngestions().some((ingestion) => String(ingestion.id) === id)) {
+                res.writeHead(404, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'No such snapshot' }));
+                return;
+            }
             datapoolDb.deleteIngestion(id);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: true }));
@@ -300,9 +345,7 @@ const server = http.createServer((req, res) => {
 
     // Route: API Create Data Pool
     if (pathname === '/api/datapools' && req.method === 'POST') {
-        let body = '';
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', async () => {
+        readBody(req, res, async (body) => {
             try {
                 const payload = JSON.parse(body);
                 if (!payload.name) {
@@ -336,9 +379,7 @@ const server = http.createServer((req, res) => {
     // Route: API Link Ingestion to Data Pool
     if (pathname.startsWith('/api/datapools/') && pathname.endsWith('/ingestions') && req.method === 'POST') {
         const poolId = pathname.split('/')[3];
-        let body = '';
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', async () => {
+        readBody(req, res, async (body) => {
             try {
                 const payload = JSON.parse(body);
                 if (!payload.ingestionId) {
@@ -413,6 +454,9 @@ if (require.main === module) {
                 .filter((entry) => entry.family === 'IPv4' && !entry.internal);
             for (const { address } of addresses) {
                 console.log(`📱 On your phone: http://${address}:${PORT}`);
+            }
+            if (access.madePassword) {
+                process.stdout.write(`🔑 Password for this run: ${access.madePassword}\n`);
             }
             console.log(`⚠️ Not encrypted: use it on your home Wi-Fi only.`);
         }

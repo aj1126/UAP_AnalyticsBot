@@ -2,7 +2,8 @@
  * Who may open the page, and which folder it may read.
  *
  * UAP_GUI_FOLDER    the one folder the page may read (default: the folder it is started from)
- * UAP_GUI_PASSWORD  the password for phone mode (--phone)
+ * UAP_GUI_PASSWORD  the password for phone mode (--phone). With --make-password, a missing one
+ *                   is made up for this run
  */
 
 const crypto = require('node:crypto');
@@ -10,15 +11,43 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const MIN_PASSWORD_LENGTH = 8;
+const MADE_PASSWORD_LENGTH = 12;
+// Easy to type on a phone: no capitals, and none of 0 o 1 l i
+const MADE_PASSWORD_LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
+const MAX_WRONG_PASSWORDS = 5;
+const LOCK_MS = 60 * 1000;
+const MAX_BODY_BYTES = 1024 * 1024;
 const THIS_PC = new Set(['127.0.0.1', 'localhost']);
+
+function makePassword() {
+    return Array.from({ length: MADE_PASSWORD_LENGTH },
+        () => MADE_PASSWORD_LETTERS[crypto.randomInt(MADE_PASSWORD_LETTERS.length)]).join('');
+}
+
+/**
+ * The path with links and short Windows names (UAPFIL~1) replaced by what they stand for.
+ */
+function realPath(target) {
+    try {
+        return fs.realpathSync.native(target);
+    } catch (error) {
+        if (error.code === 'ENOENT') throw error;
+        // Some virtual drives on Windows do not answer the native call
+        return fs.realpathSync(target);
+    }
+}
 
 /**
  * Reads the settings, and throws when the page must not start.
- * @returns {{phone: boolean, password: string|null, folder: string, folderChosen: boolean}}
+ * @returns {{phone: boolean, password: string|null, madePassword: string|null, folder: string,
+ *     folderAsSet: string, folderChosen: boolean}}
  */
 function readAccess(args = process.argv.slice(2), env = process.env) {
     const phone = args.includes('--phone');
-    const password = env.UAP_GUI_PASSWORD || '';
+    const setPassword = env.UAP_GUI_PASSWORD || '';
+    // Kept apart from a password that was set, because only this one may be shown
+    const madePassword = phone && !setPassword && args.includes('--make-password') ? makePassword() : null;
+    const password = madePassword || setPassword;
     // Ingestion workers get a copy of env, and they have no use for the password
     delete env.UAP_GUI_PASSWORD;
 
@@ -36,7 +65,9 @@ function readAccess(args = process.argv.slice(2), env = process.env) {
     return {
         phone,
         password: phone ? password : null,
-        folder: fs.realpathSync(folder),
+        madePassword,
+        folder: realPath(folder),
+        folderAsSet: folder,
         folderChosen: Boolean(env.UAP_GUI_FOLDER)
     };
 }
@@ -50,58 +81,101 @@ function isInside(folder, target, pathLib = path) {
 }
 
 /**
+ * The same, for a path that may start with the folder's real name or with the name it was set by.
+ */
+function isInsideByName({ folder, folderAsSet }, target) {
+    return isInside(folder, target) || isInside(folderAsSet, target);
+}
+
+/**
  * Turns a requested path into a real one inside the folder, and throws for any other path.
  */
-function resolveInside(folder, requested) {
+function resolveInside(access, requested) {
     if (typeof requested === 'string') {
-        const target = path.resolve(folder, requested);
+        const target = path.resolve(access.folder, requested);
         // As text first: a path to another drive or another PC is then never looked up at all
-        if (isInside(folder, target)) {
+        if (isInsideByName(access, target)) {
             try {
-                const real = fs.realpathSync(target);
-                if (isInside(folder, real)) return real;
+                const real = realPath(target);
+                if (isInside(access.folder, real)) return real;
             } catch {
                 // Does not exist: same answer as for a path outside
             }
         }
     }
-    const error = new Error(`This page can only read folders inside ${folder}`);
+    const error = new Error(`This page can only read folders inside ${access.folder}`);
     error.status = 403;
     throw error;
 }
 
-function leadsInside(folder, target) {
+function leadsInside(access, target) {
     try {
-        resolveInside(folder, target);
+        resolveInside(access, target);
         return true;
     } catch {
         return false;
     }
 }
 
-function hasPassword(header = '', password) {
+function typedPassword(header = '') {
     const [scheme, encoded = ''] = header.split(' ');
-    if (scheme.toLowerCase() !== 'basic') return false;
+    if (scheme.toLowerCase() !== 'basic') return '';
     const given = Buffer.from(encoded, 'base64').toString('utf8');
-    const typed = Buffer.from(given.slice(given.indexOf(':') + 1));
-    const right = Buffer.from(password);
-    return typed.length === right.length && crypto.timingSafeEqual(typed, right);
+    return given.slice(given.indexOf(':') + 1);
+}
+
+function isSame(typed, password) {
+    const [a, b] = [Buffer.from(typed), Buffer.from(password)];
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// Address of a device -> { count: wrong passwords in a row, lockedUntil: time }
+const wrongPasswords = new Map();
+
+/**
+ * Checks the password, and locks a device out for a minute after 5 wrong ones in a row.
+ */
+function refuseSignIn(headers, device, password) {
+    const now = Date.now();
+    const record = wrongPasswords.get(device) || { count: 0, lockedUntil: 0 };
+    if (now < record.lockedUntil) {
+        return {
+            status: 429,
+            message: 'Too many wrong passwords. Try again in a minute.',
+            headers: { 'Retry-After': String(Math.ceil((record.lockedUntil - now) / 1000)) }
+        };
+    }
+
+    const typed = typedPassword(headers.authorization);
+    if (typed && isSame(typed, password)) {
+        wrongPasswords.delete(device);
+        return null;
+    }
+    // Browsers ask without a password first, so that is not a wrong one
+    if (typed) {
+        record.count++;
+        if (record.count === MAX_WRONG_PASSWORDS) {
+            record.count = 0;
+            record.lockedUntil = now + LOCK_MS;
+        }
+        wrongPasswords.set(device, record);
+    }
+    return {
+        status: 401,
+        message: 'Password needed',
+        headers: { 'WWW-Authenticate': 'Basic realm="UAP AnalyticsBot", charset="UTF-8"' }
+    };
 }
 
 /**
  * Checks a request before any route sees it.
  * @returns {{status: number, message: string, headers?: Object}|null} null when it may go on
  */
-function refuseRequest(headers, { password }) {
+function refuseRequest({ headers, socket }, { password }) {
     const host = headers.host || '';
     if (password !== null) {
-        if (!hasPassword(headers.authorization, password)) {
-            return {
-                status: 401,
-                message: 'Password needed',
-                headers: { 'WWW-Authenticate': 'Basic realm="UAP AnalyticsBot", charset="UTF-8"' }
-            };
-        }
+        const refusal = refuseSignIn(headers, socket.remoteAddress, password);
+        if (refusal) return refusal;
     } else if (!THIS_PC.has(host.replace(/:\d+$/, '').toLowerCase())) {
         // Another website can point its own name at 127.0.0.1
         return { status: 403, message: 'Open this page at 127.0.0.1' };
@@ -109,7 +183,18 @@ function refuseRequest(headers, { password }) {
     if (headers.origin && headers.origin.replace(/^https?:\/\//, '') !== host) {
         return { status: 403, message: 'Requests from other websites are refused' };
     }
+    if (Number(headers['content-length']) > MAX_BODY_BYTES) {
+        return { status: 413, message: 'Request too large' };
+    }
     return null;
 }
 
-module.exports = { readAccess, isInside, resolveInside, leadsInside, refuseRequest };
+module.exports = {
+    MAX_BODY_BYTES,
+    readAccess,
+    isInside,
+    isInsideByName,
+    resolveInside,
+    leadsInside,
+    refuseRequest
+};

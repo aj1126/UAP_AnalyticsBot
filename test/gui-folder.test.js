@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const startedIn = process.cwd();
-const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uap-gui-folder-')));
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'uap-gui-folder-')));
 const chosen = path.join(base, 'reports');
 const inner = path.join(chosen, 'inner');
 const outside = path.join(base, 'private');
@@ -180,6 +180,28 @@ test('snapshots saved earlier from another folder stay hidden', async (t) => {
         assert.ok(res.text.includes(ALLOWED));
         assert.equal(res.text.includes(SECRET), false);
     });
+    await t.test('and cannot be deleted by number', async () => {
+        const saved = () => datapoolDb.getIngestionsList().map((entry) => entry.name);
+        for (const number of [hiddenId, `${hiddenId}x`, `0${hiddenId}`]) {
+            assert.equal((await request('DELETE', `/api/ingestions/${number}`)).status, 404, `${number}`);
+            assert.ok(saved().includes('Hidden snapshot'), `${number}`);
+        }
+        assert.equal((await request('DELETE', `/api/ingestions/${shownId}`)).status, 200);
+        assert.equal(saved().includes('Shown snapshot'), false);
+    });
+});
+
+test('Analyze Folder and Save Snapshot leave an English copy that you wrote', async () => {
+    const foreign = path.join(inner, 'foreign');
+    fs.mkdirSync(foreign);
+    fs.writeFileSync(path.join(foreign, 'informe.txt'), 'El objeto fue visto por los testigos cerca de la costa en la noche.\n');
+    const own = path.join(foreign, 'informe.en.txt');
+    fs.writeFileSync(own, 'My own translation\n');
+    assert.equal((await request('POST', '/api/analyze', { path: foreign })).status, 200);
+    assert.equal(fs.readFileSync(own, 'utf8'), 'My own translation\n');
+    fs.appendFileSync(path.join(foreign, 'informe.txt'), 'El informe de los pilotos.\n'); // so that it is read again
+    assert.equal((await request('POST', '/api/ingestions', { name: 'Foreign', path: foreign })).status, 200);
+    assert.equal(fs.readFileSync(own, 'utf8'), 'My own translation\n');
 });
 
 test('the folder check follows Windows rules for drives, shares and capitals', () => {
@@ -200,4 +222,38 @@ test('the folder check follows Windows rules for drives, shares and capitals', (
     for (const [folder, target, expected] of cases) {
         assert.equal(isInside(folder, target, path.win32), expected, `${folder} -> ${target}`);
     }
+});
+
+test('a folder set by its short Windows name also takes its long name', async (t) => {
+    const { readAccess, resolveInside } = require('../src/gui/access');
+
+    // Both names are real folders here, so that the plain realpathSync keeps the short one, as
+    // it does on Windows. The stand-in for the native one answers with the long name.
+    await t.test('with a stand-in for Windows', (t) => {
+        const long = path.join(base, 'UAP File Dumps');
+        const short = path.join(base, 'UAPFIL~1');
+        fs.mkdirSync(path.join(long, 'Release 06'), { recursive: true });
+        fs.mkdirSync(path.join(short, 'Release 06'), { recursive: true });
+        const native = fs.realpathSync.native;
+        t.mock.method(fs.realpathSync, 'native', (target) => native(target).replace('UAPFIL~1', 'UAP File Dumps'));
+
+        const access = readAccess([], { UAP_GUI_FOLDER: short });
+        assert.equal(access.folder, long);
+        assert.equal(resolveInside(access, path.join(long, 'Release 06')), path.join(long, 'Release 06'));
+        assert.equal(resolveInside(access, path.join(short, 'Release 06')), path.join(long, 'Release 06'));
+        assert.throws(() => resolveInside(access, outside), { status: 403 });
+    });
+
+    await t.test('on Windows itself', (t) => {
+        if (process.platform !== 'win32') return t.skip('Windows only');
+        const { execFileSync } = require('node:child_process');
+        const long = path.join(base, 'A folder with a long name');
+        fs.mkdirSync(path.join(long, 'inner'), { recursive: true });
+        const short = execFileSync('cmd.exe', ['/d', '/c', `for %I in ("${long}") do @echo %~sI`],
+            { encoding: 'utf8', windowsVerbatimArguments: true }).trim();
+        if (!short.includes('~')) return t.skip('short names are off on this drive');
+        const access = readAccess([], { UAP_GUI_FOLDER: short });
+        assert.equal(resolveInside(access, path.join(long, 'inner')), path.join(long, 'inner'));
+        assert.equal(resolveInside(access, path.join(short, 'inner')), path.join(long, 'inner'));
+    });
 });
