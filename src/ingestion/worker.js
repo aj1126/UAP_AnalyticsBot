@@ -84,6 +84,16 @@ parentPort.on("message", async (task) => {
         // One page image at a time, so memory use does not grow with the page count
         const processScannedPages = async (parser, pageCount) => {
             const ocr = await startOcr();
+            // pdf-parse leaves each page's canvas (about 8 MB, outside the JavaScript heap) to
+            // the garbage collector, which does not see its size. So free it after each page.
+            const { canvasFactory } = await parser.load();
+            const create = canvasFactory.create.bind(canvasFactory);
+            const canvases = [];
+            canvasFactory.create = (width, height) => {
+                const entry = create(width, height);
+                canvases.push(entry);
+                return entry;
+            };
             try {
                 for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
                     try {
@@ -97,6 +107,10 @@ parentPort.on("message", async (task) => {
                         process.stderr.write(
                             `\n⚠️ Page ${pageNumber} of ${pageCount} not read (${task.filePath}): ${error?.message || error}\n`,
                         );
+                    } finally {
+                        for (const entry of canvases.splice(0)) {
+                            if (entry.canvas) canvasFactory.destroy(entry);
+                        }
                     }
                 }
             } finally {
