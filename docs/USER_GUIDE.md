@@ -78,7 +78,7 @@ With no folder chosen, the page reads only the folder it is started from. Snapsh
    npm run gui:phone
    ```
 
-4. If Windows Firewall asks about Node.js, allow **private** networks only.
+4. If Windows Firewall asks about Node.js, allow **private** networks only. If the phone cannot connect, check that Windows lists your home Wi-Fi as a private network.
 5. On the phone, open the `http://...:3000` address printed after "On your phone". If there are several, try the one that starts with `192.168.` or `10.`.
 6. Sign in with any user name and that password.
 7. Press `Ctrl+C` in PowerShell to stop.

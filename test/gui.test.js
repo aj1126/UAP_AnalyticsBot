@@ -1,4 +1,5 @@
 process.env.NODE_ENV = 'test';
+delete process.env.UAP_GUI_FOLDER; // a folder saved for daily use must not change this test
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
