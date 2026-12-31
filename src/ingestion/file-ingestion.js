@@ -5,6 +5,14 @@ const crypto = require('node:crypto');
 
 const CACHE_FILE = '.analytics_cache.json';
 const CACHE_SCHEMA_VERSION = 1;
+const DEFAULT_WORKER_MEMORY_MB = 1024;
+
+// Caps the JavaScript heap of each worker thread. Image and WebAssembly buffers live
+// outside that heap; the worker keeps those small by handling one PDF page at a time.
+function getWorkerMemoryMb(env = process.env) {
+    const value = Number(env.UAP_WORKER_MEMORY_MB);
+    return Number.isInteger(value) && value > 0 ? value : DEFAULT_WORKER_MEMORY_MB;
+}
 
 async function loadCache() {
     try {
@@ -123,8 +131,13 @@ async function ingestDirectory(sourceDirectory, options = {}) {
     await new Promise((resolve) => {
         let completedWorkers = 0;
 
-        for (let i = 0; i < actualWorkers; i++) {
-            const worker = new Worker(path.join(__dirname, 'worker.js'));
+        for (let i = 0; i < actualWorkers; i++) startWorker();
+
+        function startWorker() {
+            const worker = new Worker(path.join(__dirname, 'worker.js'), {
+                resourceLimits: { maxOldGenerationSizeMb: getWorkerMemoryMb() }
+            });
+            let currentTask = null;
 
             worker.on('message', (msg) => {
                 if (msg.success && msg.fileData) {
@@ -137,21 +150,26 @@ async function ingestDirectory(sourceDirectory, options = {}) {
                         };
                     }
                 }
-                assignNextTask(worker);
+                currentTask = assignNextTask(worker);
             });
 
-            worker.on('error', () => {
-                assignNextTask(worker);
+            worker.on('error', (error) => {
+                process.stderr.write(`\n⚠️ Worker stopped, file not read (${currentTask?.filePath}): ${error?.message || error}\n`);
             });
 
             worker.on('exit', () => {
+                // Stopped in the middle of a file: a new worker takes the files that are left
+                if (currentTask && currentIndex < pathsToProcess.length) {
+                    startWorker();
+                    return;
+                }
                 completedWorkers++;
                 if (completedWorkers === actualWorkers) {
                     resolve();
                 }
             });
 
-            assignNextTask(worker);
+            currentTask = assignNextTask(worker);
         }
 
         function assignNextTask(worker) {
@@ -160,7 +178,7 @@ async function ingestDirectory(sourceDirectory, options = {}) {
                 setImmediate(() => {
                     worker.terminate();
                 });
-                return;
+                return null;
             }
             const task = pathsToProcess[currentIndex++];
             worker.postMessage({
@@ -171,6 +189,7 @@ async function ingestDirectory(sourceDirectory, options = {}) {
                 dryRunTranslation: options.dryRunTranslation || false,
                 sidecarDir: options.sidecarDir
             });
+            return task;
         }
     });
 

@@ -94,13 +94,14 @@ function getOcrOptions(lang = DEFAULT_LANG, env = process.env) {
 }
 
 /**
- * Returns the text of an image (path or buffer).
+ * Starts one OCR worker for any number of images: read(image) returns the text of an
+ * image (path or buffer), close() ends the worker.
  *
  * tesseract.recognize() never settles when the language data cannot be loaded or
  * initialized: tesseract.js reports that only through errorHandler. So the worker
  * is created here, and such a failure becomes an OCR_DATA_UNAVAILABLE error.
  */
-async function recognizeText(image, lang = DEFAULT_LANG, env = process.env) {
+async function openOcr(lang = DEFAULT_LANG, env = process.env) {
     const options = getOcrOptions(lang, env);
     const { createWorker, OEM } = require('tesseract.js');
     const worker = await new Promise((resolve, reject) => {
@@ -109,12 +110,10 @@ async function recognizeText(image, lang = DEFAULT_LANG, env = process.env) {
         ));
         createWorker(lang, OEM.LSTM_ONLY, { ...options, errorHandler: fail }).then(resolve, fail);
     });
-    try {
-        const result = await worker.recognize(image);
-        return result?.data?.text || '';
-    } finally {
-        await worker.terminate();
-    }
+    return {
+        read: async (image) => (await worker.recognize(image))?.data?.text || '',
+        close: () => worker.terminate(),
+    };
 }
 
 module.exports = {
@@ -126,5 +125,5 @@ module.exports = {
     getTraineddataPath,
     hasLocalTraineddata,
     getOcrOptions,
-    recognizeText,
+    openOcr,
 };

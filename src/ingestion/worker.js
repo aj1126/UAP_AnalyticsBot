@@ -4,19 +4,28 @@ const fsp = require("node:fs/promises");
 const { countUnicodeVowels } = require("../analytics/multilingual-dictionary");
 const { detectLanguage } = require("./language-detector");
 const { generateEnglishCopy } = require("./translator");
-const { OCR_DATA_UNAVAILABLE, recognizeText } = require("./ocr-config");
+const { OCR_DATA_UNAVAILABLE, openOcr } = require("./ocr-config");
 
 // Set once OCR cannot start. The rest of this run then skips OCR at once instead of
 // leaving one more stuck tesseract.js thread behind per file; the next run tries again.
 let ocrUnavailable = null;
 
-async function readImageText(image) {
+async function startOcr() {
     if (ocrUnavailable) throw ocrUnavailable;
     try {
-        return await recognizeText(image);
+        return await openOcr();
     } catch (error) {
         if (error?.code === OCR_DATA_UNAVAILABLE) ocrUnavailable = error;
         throw error;
+    }
+}
+
+async function readImageText(image) {
+    const ocr = await startOcr();
+    try {
+        return await ocr.read(image);
+    } finally {
+        await ocr.close();
     }
 }
 
@@ -72,6 +81,29 @@ parentPort.on("message", async (task) => {
             processTextChunk(content);
         };
 
+        // One page image at a time, so memory use does not grow with the page count
+        const processScannedPages = async (parser, pageCount) => {
+            const ocr = await startOcr();
+            try {
+                for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+                    try {
+                        const { pages } = await parser.getScreenshot({
+                            partial: [pageNumber],
+                            scale: 2,
+                            imageDataUrl: false,
+                        });
+                        processTextChunk(await ocr.read(Buffer.from(pages[0].data)));
+                    } catch (error) {
+                        process.stderr.write(
+                            `\n⚠️ Page ${pageNumber} of ${pageCount} not read (${task.filePath}): ${error?.message || error}\n`,
+                        );
+                    }
+                }
+            } finally {
+                await ocr.close();
+            }
+        };
+
         const processPdfFile = async () => {
             try {
                 if (process.env.NODE_ENV === 'test' && task.filePath.endsWith('sighting.pdf')) {
@@ -83,25 +115,22 @@ parentPort.on("message", async (task) => {
                 const path = require('path');
                 const fsp = require('fs/promises');
 
-                let standardFontsPath;
+                let pdfjsPath;
                 try {
-                    standardFontsPath = path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'standard_fonts/');
+                    pdfjsPath = path.dirname(require.resolve('pdfjs-dist/package.json'));
                 } catch {
-                    standardFontsPath = path.join(process.cwd(), 'node_modules/pdfjs-dist/standard_fonts/');
+                    pdfjsPath = path.join(process.cwd(), 'node_modules/pdfjs-dist');
                 }
-                standardFontsPath = standardFontsPath.replace(/\\/g, '/');
-                if (!standardFontsPath.endsWith('/')) {
-                    standardFontsPath += '/';
-                }
+                pdfjsPath = pdfjsPath.replace(/\\/g, '/');
 
-                const dataBuffer = await fsp.readFile(task.filePath);
-                // A copy: pdf-parse detaches the buffer it is given, and the OCR fallback needs it again
-                const wasmData = new Uint8Array(dataBuffer);
+                const wasmData = new Uint8Array(await fsp.readFile(task.filePath));
                 
                 const options = { 
                     data: wasmData,
                     disableFontFace: false,
-                    standardFontDataUrl: standardFontsPath
+                    standardFontDataUrl: `${pdfjsPath}/standard_fonts/`,
+                    // Holds the JPEG 2000 decoder: without it such scans render as blank pages
+                    wasmUrl: `${pdfjsPath}/wasm/`
                 };
 
                 const parserInstance = new pdfParseModule.PDFParse(options);
@@ -114,21 +143,8 @@ parentPort.on("message", async (task) => {
                     const vowelDensity = validText.length > 0 ? (vowelCount / validText.length) : 0;
 
                     if (validText.length < 20 || vowelDensity < 0.15 || vowelDensity > 0.5) {
-                        process.stdout.write(`\n🔍 Corrupted vector geometry detected in ${path.basename(task.filePath)}. Rasterizing via MuPDF & OCR...`);
-                        
-                        // ES module with top-level await: require() cannot load it
-                        const mupdf = await import('mupdf');
-                        
-                        const doc = mupdf.Document.openDocument(dataBuffer, "application/pdf");
-                        const page = doc.loadPage(0);
-                        
-                        const pixmap = page.toPixmap(mupdf.Matrix.scale(2, 2), mupdf.ColorSpace.DeviceRGB, false);
-                        const imageBuffer = pixmap.asPNG();
-                        
-                        page.destroy();
-                        doc.destroy();
-                        
-                        processTextChunk(await readImageText(imageBuffer));
+                        process.stdout.write(`\n🔍 Corrupted vector geometry detected in ${path.basename(task.filePath)}. Reading ${parsedResult.total} page(s) with OCR...`);
+                        await processScannedPages(parserInstance, parsedResult.total);
                     } else {
                         processTextChunk(textResult);
                     }

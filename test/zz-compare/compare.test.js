@@ -63,7 +63,6 @@ test('compare', { skip: process.versions.node.startsWith('20.'), timeout: 150000
     };
     const variants = {
         'mupdf@2': viaMupdf(2), 'pdfparse@2': viaPdfParse(2, extra), 'mupdf@3': viaMupdf(3), 'pdfparse@3': viaPdfParse(3, extra),
-        'pdfparse@2-nowasm': viaPdfParse(2, {}),
     };
 
     const jobs = [];
@@ -79,7 +78,6 @@ test('compare', { skip: process.versions.node.startsWith('20.'), timeout: 150000
     for (const job of jobs) {
         let ref = null;
         for (const [name, render] of Object.entries(variants)) {
-            if (name.endsWith('nowasm') && !/jpeg2000/.test(job.name)) continue;
             try {
                 let t = Date.now(); const images = await render(job.buf); const r = Date.now() - t;
                 t = Date.now(); let text = '';
@@ -93,4 +91,45 @@ test('compare', { skip: process.versions.node.startsWith('20.'), timeout: 150000
         }
     }
     await ocr.terminate();
+});
+
+const { execFileSync } = require('node:child_process');
+const skip = process.versions.node.startsWith('20.');
+const child = (code) => execFileSync(process.execPath, ['-e', code], { cwd: path.join(__dirname, '..', '..'), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+test('jpeg2000 without wasmUrl', { skip }, () => {
+    for (const wasm of ['', "wasmUrl: 'node_modules/pdfjs-dist/wasm/',"]) console.log('JPX', wasm || 'no wasmUrl', child(`
+        const { PDFParse } = require('pdf-parse'); const fs = require('fs');
+        (async () => {
+            const p = new PDFParse({ data: new Uint8Array(fs.readFileSync('test/zz-compare/jpeg2000-200dpi.pdf')), ${wasm} });
+            const s = await p.getScreenshot({ partial: [1], scale: 2, imageDataUrl: false });
+            const { createWorker } = require('tesseract.js'); const w = await createWorker('eng');
+            const t = (await w.recognize(Buffer.from(s.pages[0].data))).data.text; await w.terminate();
+            console.log('png bytes', s.pages[0].data.length, 'ocr chars', t.trim().length);
+        })();`).replace(/\n/g, ' '));
+});
+
+// 120 distinct pages at letter size: does memory stay flat?
+test('memory over many pages', { skip }, () => {
+    for (const kind of ['pdfparse', 'mupdf']) console.log(child(`
+        const fs = require('fs');
+        const src = fs.readFileSync('test/zz-compare/clean-200dpi-g4.pdf');
+        const at = src.indexOf('/Subtype /Image'); const start = src.indexOf('stream\\n', at) + 7; const end = src.indexOf('\\nendstream', start);
+        const dict = src.subarray(src.lastIndexOf('<<', at), start - 7).toString('latin1'); const img = src.subarray(start, end);
+        const N = 120; const objs = [];
+        objs.push('<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Count ' + N + ' /Kids [' + Array.from({ length: N }, (_, i) => (3 + 3 * i) + ' 0 R').join(' ') + '] >>');
+        for (let i = 0; i < N; i++) { const n = 3 + 3 * i, c = 'q 612 0 0 792 0 0 cm /Im Do Q';
+            objs.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ' + (n + 1) + ' 0 R /Resources << /XObject << /Im ' + (n + 2) + ' 0 R >> >> >>',
+                '<< /Length ' + c.length + ' >>\\nstream\\n' + c + '\\nendstream', dict + 'stream\\n' + img.toString('latin1') + '\\nendstream'); }
+        let body = '%PDF-1.5\\n'; const off = objs.map((o, i) => { const p = body.length; body += (i + 1) + ' 0 obj\\n' + o + '\\nendobj\\n'; return p; });
+        const x = body.length; body += 'xref\\n0 ' + (objs.length + 1) + '\\n0000000000 65535 f \\n' + off.map((o) => String(o).padStart(10, '0') + ' 00000 n \\n').join('') + 'trailer\\n<< /Size ' + (objs.length + 1) + ' /Root 1 0 R >>\\nstartxref\\n' + x + '\\n%%EOF\\n';
+        const pdf = Buffer.from(body, 'latin1'); const log = []; const t = Date.now();
+        const mark = (n) => { if (n % 15 === 0 || n === 1) log.push('p' + n + '=' + Math.round(process.memoryUsage().rss / 1e6)); };
+        (async () => {
+            if ('${kind}' === 'mupdf') { const m = await import('mupdf'); const d = m.Document.openDocument(pdf, 'application/pdf');
+                for (let n = 1; n <= N; n++) { const p = d.loadPage(n - 1); const x = p.toPixmap(m.Matrix.scale(2, 2), m.ColorSpace.DeviceRGB, false); x.asPNG(); x.destroy(); p.destroy(); mark(n); }
+            } else { const { PDFParse } = require('pdf-parse'); const p = new PDFParse({ data: new Uint8Array(pdf) }); await p.getText();
+                for (let n = 1; n <= N; n++) { await p.getScreenshot({ partial: [n], scale: 2, imageDataUrl: false }); mark(n); } }
+            console.log('MEM ${kind} rssMB', log.join(' '), (Date.now() - t) + 'ms');
+        })();`));
 });
