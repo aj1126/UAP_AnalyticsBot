@@ -127,7 +127,9 @@ parentPort.on("message", async (task) => {
                 
                 const options = { 
                     data: wasmData,
-                    disableFontFace: false,
+                    // Draw letters from the PDF's own font outlines: Node has no browser fonts,
+                    // so page images would otherwise show the wrong letters
+                    disableFontFace: true,
                     standardFontDataUrl: `${pdfjsPath}/standard_fonts/`,
                     // Holds the JPEG 2000 decoder: without it such scans render as blank pages
                     wasmUrl: `${pdfjsPath}/wasm/`

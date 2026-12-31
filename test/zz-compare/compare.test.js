@@ -37,7 +37,7 @@ test('compare', { skip: process.versions.node.startsWith('20.'), timeout: 150000
     const ocr = await createWorker('eng');
     const pdfjs = path.dirname(require.resolve('pdfjs-dist/package.json')).replace(/\\/g, '/');
     const extra = { cMapUrl: `${pdfjs}/cmaps/`, cMapPacked: true, wasmUrl: `${pdfjs}/wasm/` };
-    const base = { disableFontFace: false, standardFontDataUrl: `${pdfjs}/standard_fonts/` };
+    const base = { disableFontFace: true, standardFontDataUrl: `${pdfjs}/standard_fonts/` };
 
     const viaMupdf = (scale) => async (buf) => {
         const doc = mupdf.Document.openDocument(buf, 'application/pdf');
@@ -63,6 +63,7 @@ test('compare', { skip: process.versions.node.startsWith('20.'), timeout: 150000
     };
     const variants = {
         'mupdf@2': viaMupdf(2), 'pdfparse@2': viaPdfParse(2, extra), 'mupdf@3': viaMupdf(3), 'pdfparse@3': viaPdfParse(3, extra),
+        'fontface@2': viaPdfParse(2, { ...extra, disableFontFace: false }),
     };
 
     const jobs = [];

@@ -5,8 +5,8 @@
 - **Graceful Worker Teardown**: Inside worker scripts, call `parentPort.close()` inside `setImmediate()`. Never call `process.exit(0)` directly inside workers under test coverage.
 
 ## Ingestion & PDF/OCR Invariants
-- **PDFParse Arguments**: Always instantiate `new PDFParse({ data: wasmData, disableFontFace: false, standardFontDataUrl: standardFontsPath })` as a single consolidated options object.
-- **Font Paths**: `standardFontDataUrl` must use forward slashes (`/`) and end with a trailing `/`.
+- **PDFParse Arguments**: Always instantiate `new PDFParse({ data: wasmData, disableFontFace: true, standardFontDataUrl, wasmUrl })` as a single consolidated options object.
+- **Font Paths**: `standardFontDataUrl` and `wasmUrl` must use forward slashes (`/`) and end with a trailing `/`.
 - **Offline OCR Assets**: Tesseract workers must load `eng.traineddata` from local workspace filesystem paths, never external CDNs.
 
 ## Database & Test Isolation
