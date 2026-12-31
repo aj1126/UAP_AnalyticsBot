@@ -5,7 +5,7 @@
 The repository currently ships a Node.js CLI-centered analytics flow:
 
 1. **CLI Orchestrator (`src/index.js`)** resolves the source directory, supports watch mode, and routes report output to stdout or export files.
-2. **Read-Only Ingestion (`src/ingestion/file-ingestion.js`)** recursively scans supported files (including text, PDF, images, and video), dispatches parsing and extraction work to Node.js worker threads, and memoizes compatible results in `.analytics_cache.json`. It outputs a standard intermediate representation (SIR) schema.
+2. **Read-Only Ingestion (`src/ingestion/file-ingestion.js`)** recursively scans supported files (including text, PDF, images, and video), dispatches parsing and extraction work to Node.js worker processes, and memoizes compatible results in `.analytics_cache.json`. It outputs a standard intermediate representation (SIR) schema.
 3. **Analytics Pipeline (`src/pipeline.js`)** consumes the SIR schema and builds the descriptive, diagnostic, predictive, and prescriptive tiers. This layer is decoupled from filesystem access and media decoding.
 * **Ingestion/Analytics Separation:** The Ingestion Layer handles raw file loading, OCR, and transcription, producing a unified JSON schema. The Analytics Layer remains file-format agnostic and performs natural language processing, clustering, and trend mapping.
 
@@ -14,13 +14,13 @@ The repository currently ships a Node.js CLI-centered analytics flow:
 Implemented in the active system:
 
 - **Supported Formats:** Recursive read-only ingestion for `.txt`, `.md`, `.json`, `.csv`, `.log`, `.pdf`, `.png`, `.jpg`, `.jpeg`, and `.mp4`.
-- **Multithreading & Caching:** A multithreaded worker pool (`node:worker_threads`) with fingerprint-based memoization cache (`.analytics_cache.json`).
-- **Scanned PDF Fallback:** PDF text extraction via `pdf-parse` with automated vector-to-raster fallback (MuPDF + Tesseract) to OCR corrupted/scanned documents.
+- **Parallel Workers & Caching:** A pool of worker processes (`node:child_process`) with fingerprint-based memoization cache (`.analytics_cache.json`).
+- **Scanned PDF Fallback:** PDF text extraction via `pdf-parse` with automated vector-to-raster fallback (`pdf-parse` page images + Tesseract, every page, one at a time) to OCR corrupted/scanned documents.
 - **Image OCR:** Direct image text extraction via `tesseract.js` for `.png`/`.jpg`/`.jpeg`.
 - **Video Processing Pipeline:** Decoupled video processing for `.mp4` that offloads ffmpeg keyframe extraction, Whisper speech-to-text, and frame OCR to a local Python handler script (`scripts/video_ingestion.py`).
 - **Process & Thread Safety:**
   - **Dynamic DB Path Isolation:** Configures isolated `:memory:` databases when `NODE_ENV=test` to prevent test contamination.
-  - **Graceful Thread Teardown:** Employs deferred worker termination (`setImmediate(() => worker.terminate())`) to prevent re-entrancy heap access violations (exit code `3221225477` / `0xC0000005`) on Windows.
+  - **Worker Isolation:** Each worker is its own process and ends when the parent closes its channel. A worker that crashes or runs out of memory loses only the file it was reading.
 - **Named Entity Recognition (NER):** Entity extraction for dates and locations via the `compromise` NLP library, with regex-based fallbacks for structured fields.
 - **Mathematical Modeling:**
   - **Diagnostic Tier:** Cosine Similarity matrices and TF-IDF weighting cross-referencing document vectors.

@@ -21,9 +21,9 @@ flowchart TD
     B["⚙️ NORMALIZATION & PIPELINE MANAGEMENT
 ──────────────────────────────────────────────────────────────────
 📂 Recursive walkFiles()  ::  Scans directory structures dynamically
-🧵 Worker Thread Pool     ::  Parallelizes CPU-intensive tasks natively
+🧵 Worker Process Pool    ::  Parallelizes CPU-intensive tasks natively
 💾 Fingerprint Caching    ::  Speeds up builds via .analytics_cache.json
-🔀 OCR Fallback Engine    ::  Direct MuPDF-to-sprite rasterization flow
+🔀 OCR Fallback Engine    ::  Draws scanned PDF pages as images, one page at a time
 🔤 Word Condensation      ::  Stemming, plurals, & possessives (⚠️ planned - Issue #21)"]
 
     C["📊 ANALYTICS & PROCESSING ENGINE
@@ -50,7 +50,7 @@ flowchart TD
 | | **Ingestion** | |
 | — | Text / Document ingestion (`.txt` `.md` `.pdf` `.csv` `.log`) | ✅ Complete |
 | — | Image OCR ingestion (`.png` `.jpg` via Tesseract) | ✅ Complete |
-| — | MuPDF rasterization fallback for corrupted/scanned PDFs | ✅ Complete |
+| — | Page-by-page OCR fallback for corrupted/scanned PDFs | ✅ Complete |
 | — | Multithreaded worker pool + fingerprint cache | ✅ Complete |
 | — | Video ingestion — keyframe OCR + Whisper transcription (`.mp4`) | ✅ Complete |
 | [#19](https://github.com/aj1126/UAP_AnalyticsBot/issues/19) | Unified audio ingestion (standalone `.mp3`/`.wav` + video audio tracks) | 🔵 Planned |
@@ -153,7 +153,7 @@ The analysis stage is intentionally split into four tiers:
 ## Core Features
 
 * **Multi-Format Ingestion:** Natively processes `.txt`, `.md`, `.json`, `.csv`, `.log`, and `.pdf` files.
-* **WebAssembly OCR Fallback:** Automatically detects scanned government PDFs and dynamically rasterizes pages into images via `mupdf` (running completely natively in the V8 engine) before passing them to Tesseract for optical character recognition.
+* **WebAssembly OCR Fallback:** Automatically detects scanned government PDFs and draws every page as an image with `pdf-parse`, one page at a time, before passing it to Tesseract for optical character recognition.
 * **Intelligent Noise Filtering:** Utilizes a static $O(1)$ Stop-Word and artifact culling pass at the ingestion layer to strip grammatical glue and OCR noise, ensuring perfectly clean downstream analytics.
 * **Multi-Tiered Analytics:**
   * **Descriptive:** Top keywords, location extraction, and timeline mapping.
@@ -433,7 +433,7 @@ node src/index.js ./my_folder/ --format=md
 
 The v1.2.0 AnalyticsBot engine supports multithreading and memoization caching. You can control these via CLI arguments:
 
-* `node src/index.js ./my_folder --workers=4` : Manually set the number of Node.js worker threads (defaults to max CPU cores).
+* `node src/index.js ./my_folder --workers=4` : Manually set the number of Node.js worker processes (defaults to max CPU cores).
 * `node src/index.js ./my_folder --clear-cache` : Bypasses the `.analytics_cache.json` file and forces a fresh read of all documents.
 * `node src/index.js ./my_folder --format=csv` : Exports the final report as a spreadsheet-compatible `.csv` file.
 
@@ -468,6 +468,12 @@ npm start -- "D:\path\to\UAP File Dumps" --format=md
 ```
 
 `diagnose.bat` reports where the file is expected and whether it is present.
+
+### Worker memory limit
+
+`UAP_WORKER_MEMORY_MB` (default `1024`) caps the JavaScript heap of each worker. A worker is a process of its own, because on Node 24 the heap limit of a worker thread does not hold. A worker that goes over it stops with a warning naming the file, and a new one reads the files that are left. Page images are outside that heap; they stay small because a scanned PDF is read one page at a time. It wins over a `--max-old-space-size` in `NODE_OPTIONS`, but not over one given to `node` on the command line.
+
+A PDF with a page that failed, or with a damaged page picture, gets a warning and is not stored in `.analytics_cache.json`, so the next run reads it again.
 
 <br>
 <br>

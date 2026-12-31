@@ -19,7 +19,7 @@
 - **Fallback Mock Database**: Custom in-memory/JSON-file mock database handler (`MockDatabaseSync` inside `src/telemetry/db.js`) used as fallback under Node versions where native SQLite is disabled or unsupported.
 
 ## Ingestion & Processing Libraries
-- **PDF Extraction**: `pdf-parse` (primary parsing) and `mupdf` (direct rasterization fallback).
+- **PDF Extraction**: `pdf-parse` (text, and page images for the OCR fallback).
 - **OCR Engine**: `tesseract.js` (configured to run fully offline using local workers and local `.traineddata` files).
 - **Folder Watcher**: `chokidar` (version 5.x, for filesystem event handling in `--watch` mode).
 - **NLP Engine**: `compromise` (lightweight rule-based entity extraction for dates and locations).

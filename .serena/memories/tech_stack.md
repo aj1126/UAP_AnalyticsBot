@@ -7,7 +7,7 @@
 - **Dependencies**:
   - `chokidar` (^5.0.0) — Filesystem watcher for directory ingestion.
   - `compromise` (^14.16.0) — Natural language text processing and NLP extraction.
-  - `mupdf` (^1.27.0) & `pdf-parse` (^2.4.5) — PDF text and layout parsing.
+  - `pdf-parse` (^2.4.5) — PDF text extraction and page images for OCR.
   - `tesseract.js` (^7.0.0) — OCR processing with offline trained models.
 - **Python Subprocess Bridges**:
   - Python 3.10+ virtual environment (`.venv`) for multimedia offloading (video frame parsing, Whisper audio transcripts, MCP client bridges).

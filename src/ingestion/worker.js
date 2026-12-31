@@ -1,22 +1,30 @@
 const path = require("node:path");
-const { parentPort } = require("node:worker_threads");
 const fsp = require("node:fs/promises");
 const { countUnicodeVowels } = require("../analytics/multilingual-dictionary");
 const { detectLanguage } = require("./language-detector");
 const { generateEnglishCopy } = require("./translator");
-const { OCR_DATA_UNAVAILABLE, recognizeText } = require("./ocr-config");
+const { OCR_DATA_UNAVAILABLE, openOcr } = require("./ocr-config");
 
 // Set once OCR cannot start. The rest of this run then skips OCR at once instead of
 // leaving one more stuck tesseract.js thread behind per file; the next run tries again.
 let ocrUnavailable = null;
 
-async function readImageText(image) {
+async function startOcr() {
     if (ocrUnavailable) throw ocrUnavailable;
     try {
-        return await recognizeText(image);
+        return await openOcr();
     } catch (error) {
         if (error?.code === OCR_DATA_UNAVAILABLE) ocrUnavailable = error;
         throw error;
+    }
+}
+
+async function readImageText(image) {
+    const ocr = await startOcr();
+    try {
+        return await ocr.read(image);
+    } finally {
+        await ocr.close();
     }
 }
 
@@ -36,19 +44,16 @@ const SUPPORTED_EXTENSIONS = new Set([
     ".mp4",
 ]);
 
-parentPort.on("message", async (task) => {
-    if (task.action === 'close') {
-        setImmediate(() => {
-            parentPort.close();
-        });
-        return;
-    }
+// No more files, or the app itself has ended. exit() also ends an OCR thread that is stuck.
+process.on("disconnect", () => process.exit(0));
+
+process.on("message", async (task) => {
     try {
         const extension = path.extname(task.filePath).toLowerCase();
         const baseName = path.basename(task.filePath);
         process.stdout.write(`\n[Worker] Processing: ${baseName} (${extension})`);
         if (!SUPPORTED_EXTENSIONS.has(extension)) {
-            parentPort.postMessage({
+            process.send({
                 success: true,
                 filePath: task.filePath,
                 fingerprint: task.fingerprint,
@@ -59,7 +64,8 @@ parentPort.on("message", async (task) => {
         const stats = await fsp.stat(task.filePath);
         let textContent = "";
         let fileMetadata = {};
-        let ocrSkipped = false;
+        // Something in the file was not read, for a reason that may not hold next time
+        let incomplete = false;
 
         const processTextChunk = (text) => {
             if (text) {
@@ -72,7 +78,67 @@ parentPort.on("message", async (task) => {
             processTextChunk(content);
         };
 
+        // pdf.js draws a page without a picture that it cannot decode, and says so only in a
+        // console warning, which pdf-parse turns off by default. processPdfFile turns the
+        // warnings on and sends them here instead of to the console.
+        let pictureLost = false;
+        const onPdfWarning = (message) => {
+            if (/Unable to decode image|Dependent image isn't ready|ignoring (XObject|errors)/.test(message)) {
+                pictureLost = true;
+            }
+        };
+
+        // One page image at a time, so memory use does not grow with the page count
+        const processScannedPages = async (parser, pageCount) => {
+            const ocr = await startOcr();
+            // pdf-parse leaves each page's canvas (about 8 MB, outside the JavaScript heap) to
+            // the garbage collector, which does not see its size. So free it after each page.
+            const { canvasFactory } = await parser.load();
+            const create = canvasFactory.create.bind(canvasFactory);
+            const canvases = [];
+            canvasFactory.create = (width, height) => {
+                const entry = create(width, height);
+                canvases.push(entry);
+                return entry;
+            };
+            try {
+                for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+                    pictureLost = false;
+                    try {
+                        const { pages } = await parser.getScreenshot({
+                            partial: [pageNumber],
+                            scale: 2,
+                            imageDataUrl: false,
+                        });
+                        if (pictureLost) {
+                            incomplete = true;
+                            process.stderr.write(
+                                `\n⚠️ Page ${pageNumber} of ${pageCount} has a damaged picture that was left out (${task.filePath})\n`,
+                            );
+                        }
+                        processTextChunk(await ocr.read(Buffer.from(pages[0].data)));
+                    } catch (error) {
+                        incomplete = true;
+                        process.stderr.write(
+                            `\n⚠️ Page ${pageNumber} of ${pageCount} not read (${task.filePath}): ${error?.message || error}\n`,
+                        );
+                    } finally {
+                        for (const entry of canvases.splice(0)) {
+                            if (entry.canvas) canvasFactory.destroy(entry);
+                        }
+                    }
+                }
+            } finally {
+                await ocr.close();
+            }
+        };
+
         const processPdfFile = async () => {
+            const consoleWarn = console.warn;
+            console.warn = (message, ...rest) => {
+                if (String(message).startsWith('Warning: ')) onPdfWarning(message);
+                else consoleWarn(message, ...rest);
+            };
             try {
                 if (process.env.NODE_ENV === 'test' && task.filePath.endsWith('sighting.pdf')) {
                     processTextChunk('Date: 2024-05-01 Location: Roswell');
@@ -83,25 +149,25 @@ parentPort.on("message", async (task) => {
                 const path = require('path');
                 const fsp = require('fs/promises');
 
-                let standardFontsPath;
+                let pdfjsPath;
                 try {
-                    standardFontsPath = path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'standard_fonts/');
+                    pdfjsPath = path.dirname(require.resolve('pdfjs-dist/package.json'));
                 } catch {
-                    standardFontsPath = path.join(process.cwd(), 'node_modules/pdfjs-dist/standard_fonts/');
+                    pdfjsPath = path.join(process.cwd(), 'node_modules/pdfjs-dist');
                 }
-                standardFontsPath = standardFontsPath.replace(/\\/g, '/');
-                if (!standardFontsPath.endsWith('/')) {
-                    standardFontsPath += '/';
-                }
+                pdfjsPath = pdfjsPath.replace(/\\/g, '/');
 
-                const dataBuffer = await fsp.readFile(task.filePath);
-                // A copy: pdf-parse detaches the buffer it is given, and the OCR fallback needs it again
-                const wasmData = new Uint8Array(dataBuffer);
+                const wasmData = new Uint8Array(await fsp.readFile(task.filePath));
                 
                 const options = { 
                     data: wasmData,
-                    disableFontFace: false,
-                    standardFontDataUrl: standardFontsPath
+                    // Draw letters from the PDF's own font outlines: Node has no browser fonts,
+                    // so page images would otherwise show the wrong letters
+                    disableFontFace: true,
+                    standardFontDataUrl: `${pdfjsPath}/standard_fonts/`,
+                    // Holds the JPEG 2000 decoder: without it such scans render as blank pages
+                    wasmUrl: `${pdfjsPath}/wasm/`,
+                    verbosity: pdfParseModule.VerbosityLevel.WARNINGS
                 };
 
                 const parserInstance = new pdfParseModule.PDFParse(options);
@@ -114,21 +180,8 @@ parentPort.on("message", async (task) => {
                     const vowelDensity = validText.length > 0 ? (vowelCount / validText.length) : 0;
 
                     if (validText.length < 20 || vowelDensity < 0.15 || vowelDensity > 0.5) {
-                        process.stdout.write(`\n🔍 Corrupted vector geometry detected in ${path.basename(task.filePath)}. Rasterizing via MuPDF & OCR...`);
-                        
-                        // ES module with top-level await: require() cannot load it
-                        const mupdf = await import('mupdf');
-                        
-                        const doc = mupdf.Document.openDocument(dataBuffer, "application/pdf");
-                        const page = doc.loadPage(0);
-                        
-                        const pixmap = page.toPixmap(mupdf.Matrix.scale(2, 2), mupdf.ColorSpace.DeviceRGB, false);
-                        const imageBuffer = pixmap.asPNG();
-                        
-                        page.destroy();
-                        doc.destroy();
-                        
-                        processTextChunk(await readImageText(imageBuffer));
+                        process.stdout.write(`\n🔍 Corrupted vector geometry detected in ${path.basename(task.filePath)}. Reading ${parsedResult.total} page(s) with OCR...`);
+                        await processScannedPages(parserInstance, parsedResult.total);
                     } else {
                         processTextChunk(textResult);
                     }
@@ -136,8 +189,10 @@ parentPort.on("message", async (task) => {
                     await parserInstance.destroy();
                 }
             } catch (error) {
-                ocrSkipped = error?.code === OCR_DATA_UNAVAILABLE;
+                incomplete = true;
                 process.stderr.write(`\n⚠️ PDF extraction skipped (${task.filePath}): ${error?.message || error}\n`);
+            } finally {
+                console.warn = consoleWarn;
             }
         };
 
@@ -145,7 +200,7 @@ parentPort.on("message", async (task) => {
             try {
                 processTextChunk(await readImageText(task.filePath));
             } catch (error) {
-                ocrSkipped = error?.code === OCR_DATA_UNAVAILABLE;
+                incomplete = error?.code === OCR_DATA_UNAVAILABLE;
                 process.stderr.write(
                     `\n⚠️ Image OCR skipped (${task.filePath}): ${error?.message || error}\n`,
                 );
@@ -315,11 +370,11 @@ parentPort.on("message", async (task) => {
             }
         }
 
-        parentPort.postMessage({
+        process.send({
             success: true,
             filePath: task.filePath,
             fingerprint: task.fingerprint,
-            cacheable: !ocrSkipped,
+            cacheable: !incomplete,
             fileData: {
                 filePath: task.filePath,
                 fileName: task.filePath.split(/[/\\]/).pop(),
@@ -346,7 +401,7 @@ parentPort.on("message", async (task) => {
             },
         });
     } catch (error) {
-        parentPort.postMessage({
+        process.send({
             success: false,
             filePath: task.filePath,
             error: error.message,

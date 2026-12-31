@@ -45,7 +45,6 @@ async function runDiagnostics() {
     const dependencies = [
         'chokidar',
         'compromise',
-        'mupdf',
         'pdf-parse',
         'tesseract.js'
     ];
