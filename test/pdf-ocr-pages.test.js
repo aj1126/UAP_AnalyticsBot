@@ -44,74 +44,126 @@ Module._load = function (request, ...rest) {
 `;
 
 const INGEST = `
-const { ingestDirectory } = require(process.argv[1]);
-ingestDirectory(process.argv[2], { workers: 1, translate: false }).then(({ files }) => {
-    require('node:fs').writeFileSync(process.argv[3], JSON.stringify(files));
+const [, , ingestion, source, output] = process.argv;
+require(ingestion).ingestDirectory(source, { workers: 1, translate: false }).then(({ files }) => {
+    require('node:fs').writeFileSync(output, JSON.stringify(files));
 });
 `;
 
-// Ingests a folder holding these files (name: content) in its own process: --require
-// also applies to the worker threads, which is how the stub gets into them.
-async function ingest(contents, { stub = true, env = {} } = {}) {
+// Gives fn a folder holding these files (name: content) and read(env), which ingests it
+// in its own process: --require also applies to the workers, which is how the stub gets
+// into them. The cache stays between reads.
+async function withFolder(contents, fn, { stub = true } = {}) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'uap-pdf-pages-'));
+    const source = path.join(root, 'source');
+    const stubFile = path.join(root, 'ocr-stub.js');
+    const script = path.join(root, 'ingest.js');
+    const output = path.join(root, 'files.json');
+    const cacheFile = path.join(root, '.analytics_cache.json');
+
+    const read = async (env = {}) => {
+        const { stderr } = await run(process.execPath, [
+            ...(stub ? ['--require', stubFile] : []),
+            script, require.resolve('../src/ingestion/file-ingestion'), source, output,
+        ], {
+            cwd: root,
+            // NODE_OPTIONS: a --max-old-space-size there would change the worker limit
+            env: { ...process.env, NODE_OPTIONS: '', UAP_TESSDATA_DIR: root, UAP_OCR_OFFLINE: '', ...env },
+            // Shorter than the tests' own limit, which would leave this process running
+            timeout: 50000,
+            killSignal: 'SIGKILL',
+        });
+        const files = JSON.parse(await fs.readFile(output, 'utf-8'));
+        const cache = JSON.parse(await fs.readFile(cacheFile, 'utf-8'));
+        return {
+            texts: Object.fromEntries(files.map((file) => [file.fileName, file.textContent])),
+            cached: Object.keys(cache.entries).map((file) => path.basename(file)).sort(),
+            stderr,
+        };
+    };
+
     try {
-        const source = path.join(root, 'source');
-        const stubFile = path.join(root, 'ocr-stub.js');
-        const output = path.join(root, 'files.json');
         await fs.mkdir(source);
+        await fs.writeFile(stubFile, OCR_STUB);
+        await fs.writeFile(script, INGEST);
         for (const [name, content] of Object.entries(contents)) {
             await fs.writeFile(path.join(source, name), content);
         }
-        await fs.writeFile(stubFile, OCR_STUB);
-
-        const { stderr } = await run(process.execPath, [
-            ...(stub ? ['--require', stubFile] : []),
-            '-e', INGEST,
-            require.resolve('../src/ingestion/file-ingestion'), source, output,
-        ], {
-            cwd: root,
-            // NODE_OPTIONS: a --max-old-space-size there would override the worker limit
-            env: { ...process.env, NODE_OPTIONS: '', UAP_TESSDATA_DIR: root, UAP_OCR_OFFLINE: '', ...env },
-        });
-        const files = JSON.parse(await fs.readFile(output, 'utf-8'));
-        return { texts: Object.fromEntries(files.map((file) => [file.fileName, file.textContent])), stderr };
+        await fn({ read, cacheFile });
     } finally {
-        await fs.rm(root, { recursive: true, force: true });
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
 }
 
+const lines = (text) => text.split('\n').filter(Boolean);
+const ALL_PAGES = ['page-ratio-0.77', 'page-ratio-0.61', 'page-ratio-1.29'];
+
 test('every page of a scanned PDF reaches OCR, in page order', { timeout: 60000 }, async () => {
-    const { texts } = await ingest({ 'scan.pdf': await fs.readFile(SCAN) });
-    assert.deepEqual(texts['scan.pdf'].split('\n').filter(Boolean), [
-        'page-ratio-0.77',
-        'page-ratio-0.61',
-        'page-ratio-1.29',
-    ]);
+    await withFolder({ 'scan.pdf': await fs.readFile(SCAN) }, async ({ read }) => {
+        const { texts, cached } = await read();
+        assert.deepEqual(lines(texts['scan.pdf']), ALL_PAGES);
+        assert.deepEqual(cached, ['scan.pdf']);
+    });
 });
 
-test('OCR returns the words of every scanned page', { timeout: 120000 }, async (t) => {
+test('OCR returns the words of every scanned page', { timeout: 60000 }, async (t) => {
     if (!(await fs.access(LOCAL_DATA).then(() => true, () => false))) {
         return t.skip('eng.traineddata is not in the repository root');
     }
-    const { texts } = await ingest({ 'scan.pdf': await fs.readFile(SCAN) }, {
-        stub: false,
-        env: { UAP_TESSDATA_DIR: REPO_ROOT, UAP_OCR_OFFLINE: '1' },
-    });
-    t.diagnostic(JSON.stringify(texts));
-    assert.match(texts['scan.pdf'], /ROSWELL[\s\S]*ALBUQUERQUE[\s\S]*PHOENIX/);
+    await withFolder({ 'scan.pdf': await fs.readFile(SCAN) }, async ({ read }) => {
+        const { texts } = await read({ UAP_TESSDATA_DIR: REPO_ROOT, UAP_OCR_OFFLINE: '1' });
+        t.diagnostic(JSON.stringify(texts));
+        assert.match(texts['scan.pdf'], /ROSWELL[\s\S]*ALBUQUERQUE[\s\S]*PHOENIX/);
+    }, { stub: false });
 });
 
 test('a page that cannot be read is named in a warning and the others are kept', { timeout: 60000 }, async () => {
-    const { texts, stderr } = await ingest({ 'scan.pdf': await fs.readFile(SCAN) }, { env: { STUB_FAIL_RATIO: '0.61' } });
-    assert.deepEqual(texts['scan.pdf'].split('\n').filter(Boolean), ['page-ratio-0.77', 'page-ratio-1.29']);
-    assert.match(stderr, /Page 2 of 3 not read .*scan\.pdf.*stub failure/);
+    await withFolder({ 'scan.pdf': await fs.readFile(SCAN) }, async ({ read }) => {
+        const { texts, stderr } = await read({ STUB_FAIL_RATIO: '0.61' });
+        assert.deepEqual(lines(texts['scan.pdf']), ['page-ratio-0.77', 'page-ratio-1.29']);
+        assert.match(stderr, /Page 2 of 3 not read .*scan\.pdf.*stub failure/);
+    });
+});
+
+test('a PDF with a page that failed is read again on the next run', { timeout: 60000 }, async () => {
+    await withFolder({ 'scan.pdf': await fs.readFile(SCAN) }, async ({ read }) => {
+        assert.deepEqual((await read({ STUB_FAIL_RATIO: '0.61' })).cached, []);
+        const second = await read();
+        assert.deepEqual(lines(second.texts['scan.pdf']), ALL_PAGES);
+        assert.deepEqual(second.cached, ['scan.pdf']);
+    });
+});
+
+test('a damaged page picture is named in a warning and the PDF is not cached', { timeout: 60000 }, async () => {
+    // Page 2's picture now claims to be a JPEG, which its data is not. Same length, so
+    // every offset in the file stays right.
+    const parts = (await fs.readFile(SCAN)).toString('latin1').split('/CCITTFaxDecode');
+    assert.equal(parts.length, 4);
+    const damaged = `${parts[0]}/CCITTFaxDecode${parts[1]}/DCTDecode     ${parts[2]}/CCITTFaxDecode${parts[3]}`;
+
+    await withFolder({ 'scan.pdf': Buffer.from(damaged, 'latin1') }, async ({ read }) => {
+        const { texts, cached, stderr } = await read();
+        assert.match(stderr, /Page 2 of 3 .*damaged.*scan\.pdf/);
+        assert.doesNotMatch(stderr, /Page [13] of 3/);
+        assert.match(texts['scan.pdf'], /page-ratio-0\.77[\s\S]*page-ratio-1\.29/);
+        assert.deepEqual(cached, []);
+    });
+});
+
+test('files cached before the every-page fix are read again', { timeout: 60000 }, async () => {
+    await withFolder({ 'note.txt': 'Phoenix' }, async ({ read, cacheFile }) => {
+        await read();
+        const cache = JSON.parse(await fs.readFile(cacheFile, 'utf-8'));
+        for (const entry of Object.values(cache.entries)) entry.data.textContent = 'from the old cache';
+        await fs.writeFile(cacheFile, JSON.stringify({ ...cache, version: 1 }));
+        assert.equal((await read()).texts['note.txt'].trim(), 'Phoenix');
+    });
 });
 
 test('a worker over its memory limit loses only the file it was reading', { timeout: 60000 }, async () => {
-    const { texts, stderr } = await ingest(
-        { 'hog.png': '', 'note-1.txt': 'Phoenix', 'note-2.txt': 'Roswell' },
-        { env: { UAP_WORKER_MEMORY_MB: '64' } },
-    );
-    assert.deepEqual(Object.keys(texts).sort(), ['note-1.txt', 'note-2.txt']);
-    assert.match(stderr, /Worker stopped, file not read .*hog\.png.*memory limit/);
+    await withFolder({ 'hog.png': '', 'note-1.txt': 'Phoenix', 'note-2.txt': 'Roswell' }, async ({ read }) => {
+        const { texts, stderr } = await read({ UAP_WORKER_MEMORY_MB: '64' });
+        assert.deepEqual(Object.keys(texts).sort(), ['note-1.txt', 'note-2.txt']);
+        assert.match(stderr, /Worker stopped, file not read .*hog\.png.*memory limit/);
+    });
 });
