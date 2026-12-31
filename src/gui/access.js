@@ -83,8 +83,9 @@ function hasPassword(header = '', password) {
     const [scheme, encoded = ''] = header.split(' ');
     if (scheme.toLowerCase() !== 'basic') return false;
     const given = Buffer.from(encoded, 'base64').toString('utf8');
-    const digest = (text) => crypto.createHash('sha256').update(text).digest();
-    return crypto.timingSafeEqual(digest(given.slice(given.indexOf(':') + 1)), digest(password));
+    const typed = Buffer.from(given.slice(given.indexOf(':') + 1));
+    const right = Buffer.from(password);
+    return typed.length === right.length && crypto.timingSafeEqual(typed, right);
 }
 
 /**

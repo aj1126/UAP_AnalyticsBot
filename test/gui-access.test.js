@@ -52,7 +52,7 @@ async function startGui(t, { args = [], env = {} } = {}) {
     delete childEnv.UAP_GUI_FOLDER;
     delete childEnv.UAP_GUI_PASSWORD;
     const child = spawn(process.execPath, [SERVER, ...args], {
-        cwd: folder,
+        cwd: base, // not the folder: on Node 20 the data store writes a file where it runs
         env: { ...childEnv, ...env },
         windowsHide: true
     });
