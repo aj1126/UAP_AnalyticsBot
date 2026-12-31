@@ -1,0 +1,25 @@
+# Temporary, on a throwaway branch: pictures of the page for the phone layout. Not for main.
+name: tmp phone pictures
+on:
+  push:
+    branches: [ tmp/gui-phone-screenshots ]
+permissions:
+  contents: read
+jobs:
+  pictures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 22.x
+        cache: npm
+    - run: npm ci
+    - run: node verify.js | tail -8
+    - run: |
+        git worktree add ../before origin/main
+        ln -s "$PWD/node_modules" ../before/node_modules
+        node tmp-pictures.js ../before
