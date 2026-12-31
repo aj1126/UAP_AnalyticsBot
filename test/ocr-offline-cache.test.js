@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { PDFParse } = require('pdf-parse');
 
 const { ingestDirectory } = require('../src/ingestion/file-ingestion');
 const { REPO_ROOT } = require('../src/ingestion/ocr-config');
@@ -40,13 +41,13 @@ function buildPdf(text) {
 }
 
 async function buildPng(pdf) {
-    const mupdf = await import('mupdf');
-    const doc = mupdf.Document.openDocument(pdf, 'application/pdf');
-    const page = doc.loadPage(0);
-    const png = page.toPixmap(mupdf.Matrix.scale(2, 2), mupdf.ColorSpace.DeviceRGB, false).asPNG();
-    page.destroy();
-    doc.destroy();
-    return Buffer.from(png);
+    const parser = new PDFParse({ data: new Uint8Array(pdf) });
+    try {
+        const { pages } = await parser.getScreenshot({ partial: [1], scale: 2, imageDataUrl: false });
+        return Buffer.from(pages[0].data);
+    } finally {
+        await parser.destroy();
+    }
 }
 
 // Runs fn in a throwaway folder that is also the cwd, so the cache under test is

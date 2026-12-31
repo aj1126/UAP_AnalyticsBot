@@ -15,7 +15,7 @@ Implemented in the active system:
 
 - **Supported Formats:** Recursive read-only ingestion for `.txt`, `.md`, `.json`, `.csv`, `.log`, `.pdf`, `.png`, `.jpg`, `.jpeg`, and `.mp4`.
 - **Multithreading & Caching:** A multithreaded worker pool (`node:worker_threads`) with fingerprint-based memoization cache (`.analytics_cache.json`).
-- **Scanned PDF Fallback:** PDF text extraction via `pdf-parse` with automated vector-to-raster fallback (MuPDF + Tesseract) to OCR corrupted/scanned documents.
+- **Scanned PDF Fallback:** PDF text extraction via `pdf-parse` with automated vector-to-raster fallback (`pdf-parse` page images + Tesseract, every page, one at a time) to OCR corrupted/scanned documents.
 - **Image OCR:** Direct image text extraction via `tesseract.js` for `.png`/`.jpg`/`.jpeg`.
 - **Video Processing Pipeline:** Decoupled video processing for `.mp4` that offloads ffmpeg keyframe extraction, Whisper speech-to-text, and frame OCR to a local Python handler script (`scripts/video_ingestion.py`).
 - **Process & Thread Safety:**
