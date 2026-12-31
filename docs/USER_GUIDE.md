@@ -91,6 +91,40 @@ With no folder chosen, the page reads only the folder it is started from. Snapsh
 | `UAP_GUI_PASSWORD` | none | Password for phone mode. Not used by `npm run gui` |
 | `PORT` | `3000` | Port of the page |
 
+#### Web page: files kept in Google Drive
+
+The PC reads the files and the phone only shows the page, so nothing has to be stored on the phone. The page can read a Google Drive folder once [Google Drive for desktop](https://support.google.com/drive/answer/10838124) makes it a folder on the PC.
+
+1. Install Drive for desktop on the PC and sign in. Find the folder in File Explorer, under **My Drive**.
+2. Choose how Drive keeps the files ([Google's comparison](https://support.google.com/drive/answer/13401938)):
+
+   | Mode | What it means for the page |
+   | --- | --- |
+   | **Stream** (Google's default) | Takes little disk space. Each file is downloaded when the page reads it, so it needs internet, and Drive for desktop must be running |
+   | **Mirror** | A full copy of My Drive on the PC. Works offline and suits big folders, but takes the disk space |
+
+   With Stream, you can also right-click the folder in File Explorer and make it available offline before a long analysis.
+
+3. Choose that folder, with the path that File Explorer shows. The drive letter may differ:
+
+   ```powershell
+   $env:UAP_GUI_FOLDER = "G:\My Drive\UAP reports"
+   Get-ChildItem $env:UAP_GUI_FOLDER   # should list your files
+   npm run gui:phone                   # set the password first, as above
+   ```
+
+4. To add a file that is on the phone, upload it to that folder in the Google Drive app. Wait until it shows in File Explorer on the PC, then tap **Folders**, **refresh** and **Analyze Folder** on the page.
+
+What to know first:
+
+- **Choose a small folder, not all of My Drive.** Analyze Folder reads every supported file in it and in the folders inside it, and Stream downloads each one.
+- **Google Docs, Sheets and Slides are skipped.** On the PC they are only links that open in the browser. Download them as PDF or text into the folder first.
+- **Drive shortcuts are skipped.** On Windows they are `.lnk` files. Choose the real folder instead.
+- **English copies land in Drive.** For a file that is not in English, the bot writes `<name>.en.txt` next to it, and Drive uploads it. It replaces a file that already has that name.
+- **The rest stays on the PC.** The cache and saved snapshots are written to the project folder, so they reach Drive only if the project folder is in Drive too.
+
+> **Not tested yet:** this follows Google's help pages and the bot's code. No Drive folder on Windows has been tried with it.
+
 ### Option 2: 1-Click Drag-and-Drop Runner
 
 - **Drag-and-Drop**: Simply drag the folder you want to analyze and drop it directly onto the **`run.bat`** file in Windows Explorer.
