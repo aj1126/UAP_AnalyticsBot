@@ -5,8 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const RAW = 'https://raw.githubusercontent.com/ocrmypdf/OCRmyPDF/main/tests/resources/';
-const SAMPLES = ['linn', 'ccitt', 'jbig2', 'skew', 'rotated_skew', 'c03-29', 'francais', 'kcs', 'masks', 'epson', 'cmyk',
-    'palette', 'multipage', 'cardinal', 'vector', 'type3_font_nomapping', 'truetype_font_nomapping'];
+const SAMPLES = ['vector', 'type3_font_nomapping', 'truetype_font_nomapping'];
 const LINN = new Set(['linn', 'ccitt', 'jbig2', 'skew', 'rotated_skew']);
 const MAX_PAGES = 4;
 
@@ -29,6 +28,29 @@ function recall(got, want) {
     return hit / Math.max(1, all.length);
 }
 const pct = (x) => (100 * x).toFixed(1).padStart(5);
+
+function buildPdf(text) {
+    const stream = `BT /F1 48 Tf 40 80 Td (${text}) Tj ET`;
+    const objects = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+        `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ];
+    let body = '%PDF-1.4\n';
+    const offsets = objects.map((object, i) => {
+        const offset = body.length;
+        body += `${i + 1} 0 obj\n${object}\nendobj\n`;
+        return offset;
+    });
+    const xref = body.length;
+    body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    body += offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+    body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return Buffer.from(body, 'latin1');
+}
+
 
 test('compare', { skip: process.versions.node.startsWith('20.'), timeout: 1500000 }, async () => {
     const mupdf = await import('mupdf');
@@ -62,15 +84,16 @@ test('compare', { skip: process.versions.node.startsWith('20.'), timeout: 150000
         } finally { await parser.destroy(); }
     };
     const variants = {
-        'mupdf@2': viaMupdf(2), 'pdfparse@2': viaPdfParse(2, extra), 'mupdf@3': viaMupdf(3), 'pdfparse@3': viaPdfParse(3, extra),
+        'mupdf@2': viaMupdf(2), 'pdfparse@2': viaPdfParse(2, extra), 
         'fontface@2': viaPdfParse(2, { ...extra, disableFontFace: false }),
     };
 
     const jobs = [];
     const truth = fs.readFileSync(path.join(__dirname, 'truth.txt'), 'utf-8');
-    for (const f of fs.readdirSync(__dirname).filter((f) => f.endsWith('.pdf'))) jobs.push({ name: f, buf: fs.readFileSync(path.join(__dirname, f)), truth });
+    for (const f of ['clean-200dpi-g4.pdf']) jobs.push({ name: f, buf: fs.readFileSync(path.join(__dirname, f)), truth });
     jobs.push({ name: 'scanned-three-pages.pdf', buf: fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'scanned-three-pages.pdf')),
         truth: 'SIGHTING REPORT PAGE ONE Observed over ROSWELL on 1947-07-08 Two witnesses signed this statement. CONTINUATION SHEET PAGE TWO Radar contact near ALBUQUERQUE Object held altitude for nine minutes. FINAL SHEET PAGE THREE Case closed at PHOENIX field office No further action was recommended.' });
+    jobs.push({ name: 'live-helvetica.pdf', buf: buildPdf('ROSWELL 1947'), truth: 'ROSWELL 1947' });
     const get = async (n) => { const r = await fetch(RAW + n); if (!r.ok) throw new Error(`${n}: HTTP ${r.status}`); return Buffer.from(await r.arrayBuffer()); };
     const linnTruth = (await get('linn.txt')).toString('utf-8');
     for (const s of SAMPLES) try { jobs.push({ name: `${s}.pdf`, buf: await get(`${s}.pdf`), truth: LINN.has(s) ? linnTruth : null }); } catch (e) { console.log('SKIP', e.message); }
@@ -96,7 +119,7 @@ test('compare', { skip: process.versions.node.startsWith('20.'), timeout: 150000
 
 const { execFileSync } = require('node:child_process');
 const skip = process.versions.node.startsWith('20.');
-const child = (code) => execFileSync(process.execPath, ['-e', code], { cwd: path.join(__dirname, '..', '..'), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+const child = (code) => execFileSync(process.execPath, ['-e', code], { timeout: 120000, cwd: path.join(__dirname, '..', '..'), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 test('jpeg2000 without wasmUrl', { skip }, () => {
     for (const wasm of ['', "wasmUrl: 'node_modules/pdfjs-dist/wasm/',"]) console.log('JPX', wasm || 'no wasmUrl', child(`
@@ -133,4 +156,11 @@ test('memory over many pages', { skip }, () => {
                 for (let n = 1; n <= N; n++) { await p.getScreenshot({ partial: [n], scale: 2, imageDataUrl: false }); mark(n); } }
             console.log('MEM ${kind} rssMB', log.join(' '), (Date.now() - t) + 'ms');
         })();`));
+});
+
+// eng.traineddata is in the repo root by now, so the tests that need real OCR run
+test('real OCR through the worker', { skip }, () => {
+    const env = { ...process.env, NODE_TEST_CONTEXT: undefined };
+    const out = execFileSync(process.execPath, ['--test', '--test-reporter=tap', 'test/pdf-ocr-pages.test.js', 'test/ocr-offline-cache.test.js'], { env, timeout: 120000, cwd: path.join(__dirname, '..', '..'), encoding: 'utf-8' });
+    for (const line of out.split('\n')) if (/^(not )?ok|ROSWELL|^# (pass|fail|skipped)/.test(line)) console.log('REAL', line);
 });

@@ -138,6 +138,7 @@ async function ingestDirectory(sourceDirectory, options = {}) {
                 resourceLimits: { maxOldGenerationSizeMb: getWorkerMemoryMb() }
             });
             let currentTask = null;
+            let stopReason = null;
 
             worker.on('message', (msg) => {
                 if (msg.success && msg.fileData) {
@@ -154,14 +155,17 @@ async function ingestDirectory(sourceDirectory, options = {}) {
             });
 
             worker.on('error', (error) => {
-                process.stderr.write(`\n⚠️ Worker stopped, file not read (${currentTask?.filePath}): ${error?.message || error}\n`);
+                stopReason = error?.message || error;
             });
 
-            worker.on('exit', () => {
-                // Stopped in the middle of a file: a new worker takes the files that are left
-                if (currentTask && currentIndex < pathsToProcess.length) {
-                    startWorker();
-                    return;
+            worker.on('exit', (code) => {
+                if (currentTask) {
+                    process.stderr.write(`\n⚠️ Worker stopped, file not read (${currentTask.filePath}): ${stopReason || `exit code ${code}`}\n`);
+                    if (currentIndex < pathsToProcess.length) {
+                        // A new worker takes the files that are left
+                        startWorker();
+                        return;
+                    }
                 }
                 completedWorkers++;
                 if (completedWorkers === actualWorkers) {
